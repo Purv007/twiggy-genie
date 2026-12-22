@@ -1,0 +1,15 @@
+{
+  "name": "twiggy-genie",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Twiggy Genie: order food from any AI assistant over MCP (India AI Open, Round 2).",
+  "packageManager": "pnpm@9.15.4",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "db:generate": "pnpm --filter @twiggy/api db:generate",
+    "db:migrate": "pnpm --filter @twiggy/api db:migrate",
+    "db:seed": "pnpm --filter @twiggy/api db:seed",
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck"
+  }
+}
