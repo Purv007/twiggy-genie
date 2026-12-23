@@ -6,11 +6,11 @@ Status legend: **[done]** implemented and tested, **[planned]** designed, not bu
 
 ```
 Web (Vite + React, Vercel) --SSE/HTTPS--> API service (Node + TypeScript, Render)
-                                           |- REST: auth, restaurants, cart, orders, eval token   [planned]
+                                           |- REST: auth, restaurants, cart, orders, eval token   [done]
                                            |- /mcp (Streamable HTTP, bearer token per user)       [planned]
                                            |- Genie agent loop -> MCP client -> /mcp              [planned]
-                                           |- Order simulator (timestamp-driven)                  [planned]
-                                           '- Guardrail engine shared by REST and MCP             [planned]
+                                           |- Order simulator (timestamp-driven)                  [done]
+                                           '- Guardrail engine shared by REST and MCP             [done]
                                                        |
                                                  Postgres (Neon)                                  [done: schema]
 ```
@@ -34,19 +34,44 @@ tool layer. Genie being careful is not enough.
 
 All timestamps are `timestamptz` (UTC). The UI converts to IST.
 
-## 3. Guardrails
+## 3. Guardrails [done in the service layer; MCP will call the same functions]
 
-| Rule | Where it is enforced | State |
+Every rule lives in `apps/api/src/services`, not in a prompt and not in a route, so REST, MCP and Genie
+cannot disagree.
+
+| Rule | Enforced in | Proven by |
 |---|---|---|
-| Allergen never reaches a cart | `add_to_cart`, re-checked at `preview_order` and `place_order` | [planned] |
-| Diet never broken | same three points, using `dietAllowsDish` from `@twiggy/shared` | rule [done], wiring [planned] |
-| `place_order` needs a valid, unexpired, unused confirmation id whose cart hash matches | `order_confirmations` + `UNIQUE(confirmation_id)` | table constraint [done], logic [planned] |
-| Above Rs 2,000 (or over budget) needs a second explicit acknowledgement | `place_order` flag | [planned] |
-| Closed restaurants take no orders | search, cart and place time | [planned] |
-| Prompt injection in restaurant text | scanner at seed time; no tool can change the address or skip confirmation | scanner [done], tool design [planned] |
+| Allergen never reaches a cart | `addToCart` (+ `buildQuote`, re-run at preview and place) | all 3,000 dishes x diets x allergy profiles vs an independent oracle; all 7 allergens through HTTP |
+| Diet never broken (veg / eggetarian / jain / nonveg) | same, via `judgeDish` | same |
+| Search and menus never show a dish the user cannot eat | SQL predicates in `searchRestaurants`, `judgeDish` in `getMenu` | HTTP tests per diet |
+| `place_order` needs a confirmation that is owned, unexpired, unused and bound to the exact cart | `placeOrder` (row-locked transaction) + `UNIQUE(confirmation_id)` | not-found, expired, replay, cart-changed, other-user, concurrent-double-submit tests |
+| Profile or cart changed after preview | cart hash and allergen/diet re-check at place time | "allergy added between preview and place" test |
+| Above Rs 2,000, or over the user's budget: second explicit yes | `acknowledge_extra` flag; confirmation stays valid | gate tests |
+| Closed restaurants take no orders; no cross-city orders | add, preview and place | HTTP tests |
+| One restaurant per cart | `addToCart` (`replace_cart` must be explicit) | HTTP test |
+| Prompt injection in restaurant text | scanner at seed time; raw text never served; no tool can change the address or skip confirmation | dataset test (exactly 8 neutralised) and responses scanned in all 6 cities |
+| Every block is audited | `guardrail_events` (written outside the transaction so it survives rollback) | audit assertions |
 
 Why the confirmation id lives in code: a model can be talked into anything, but it cannot forge a
-server-side token bound to the user, the exact cart contents, the total and an expiry.
+server-side token bound to the user, the exact cart contents, the total, the delivery point and an expiry.
+
+## 3b. Order flow and ETA [done]
+
+```
+add_to_cart ... -> preview_order -> (user says yes) -> place_order -> track_order / cancel_order
+                   issues cf_ id,                      locks the confirmation, re-prices the cart,
+                   valid 5 min                         re-runs every guardrail, creates the order
+```
+
+- **ETA** = dish prep time + travel time. Travel = straight-line km x 1.3 (roads) / 25 km/h, at least 3 minutes.
+  A cart's ETA uses its slowest dish. Search filters on ETA per dish (`max_eta_minutes`).
+- **Delivery point** = the profile's pinned location, else the city centre.
+- **Simulator**: each order stores when every stage is due (ACCEPTED ~8% of the ETA, PREPARING ~18%, OUT_FOR_DELIVERY
+  when preparation ends, DELIVERED at the ETA). Status is *derived* from those timestamps, so it survives restarts and
+  needs no background worker. `SIM_TIME_SCALE` (default 6) makes simulated minutes pass 6x faster than real ones, so a
+  36-minute delivery takes 6 real minutes and every stage is visible in a demo.
+- **Cancelling** is allowed in PLACED and ACCEPTED only, i.e. before the restaurant starts preparing.
+- Replaying a used confirmation is **rejected** (not silently repeated), and the error carries the existing order id.
 
 ## 4. Dataset findings [done]
 
@@ -83,3 +108,12 @@ server-side token bound to the user, the exact cart contents, the total and an e
 8. **Raw and sanitised descriptions are stored separately.** Only the sanitised text is ever served.
 9. **Diet semantics:** veg = veg dishes only; eggetarian = veg + egg; jain = veg dishes flagged jain-friendly;
    nonveg = everything.
+10. **Services take snake_case, zod-validated input and return snake_case output**, so the REST routes and the MCP
+    tools are thin adapters over the same functions and share one set of schemas (`src/schemas.ts`). The schema
+    descriptions double as the documentation an AI client reads.
+11. **Passwords use scrypt from Node's standard library** (no native module to compile on Windows or on the host).
+12. **Search ranks by dish name first**: a restaurant that serves what you asked for outranks one that only has the
+    word in its name, unless you asked for the restaurant by name.
+13. **Errors carry a `hint`** written for an AI client ("Do NOT retry this dish... offer one of the safe alternatives"),
+    plus structured `details` such as alternatives, so an agent can recover without guessing.
+14. **Known gap:** eval users are never deleted. A scheduled cleanup of expired eval users is planned before launch.
