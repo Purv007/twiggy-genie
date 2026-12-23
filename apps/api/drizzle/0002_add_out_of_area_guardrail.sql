@@ -1,0 +1,1 @@
+ALTER TYPE "public"."guardrail_kind" ADD VALUE 'OUT_OF_AREA' BEFORE 'CROSS_RESTAURANT_CART';
