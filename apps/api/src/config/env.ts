@@ -13,6 +13,8 @@ export const envSchema = z.object({
   GEMINI_API_KEY: optional(z.string()),
   PORT: z.preprocess(blankToUndefined, z.coerce.number().int().positive().default(8080)),
   CORS_ORIGINS: z.preprocess(blankToUndefined, z.string().default("http://localhost:5173")),
+  /** simulated minutes per real minute: 6 makes a 36-minute delivery take 6 real minutes */
+  SIM_TIME_SCALE: z.preprocess(blankToUndefined, z.coerce.number().min(1).max(600).default(6)),
 });
 
 export type Env = z.infer<typeof envSchema>;
