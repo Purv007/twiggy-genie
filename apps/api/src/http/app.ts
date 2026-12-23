@@ -1,0 +1,53 @@
+import cors from "cors";
+import express, { type Express } from "express";
+import helmet from "helmet";
+import { sql } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import type { SimConfig } from "../services/simulator.js";
+import { DEFAULT_RATE_LIMITS, createLimiters, errorHandler, type RateLimits } from "./middleware.js";
+import { authRoutes } from "./routes-auth.js";
+import { commerceRoutes } from "./routes-commerce.js";
+import { orderRoutes } from "./routes-orders.js";
+
+export interface AppConfig {
+  corsOrigins: string[];
+  sim: SimConfig;
+  rateLimits?: Partial<RateLimits>;
+}
+
+export function createApp(db: Db, config: AppConfig): Express {
+  const limiters = createLimiters({ ...DEFAULT_RATE_LIMITS, ...config.rateLimits });
+  const app = express();
+  app.set("trust proxy", 1); // Render terminates TLS in front of us; needed for correct client IPs in rate limits
+  app.disable("x-powered-by");
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: (origin, cb) => cb(null, !origin || config.corsOrigins.includes(origin)),
+      allowedHeaders: ["Authorization", "Content-Type"],
+      maxAge: 600,
+    }),
+  );
+  app.use(express.json({ limit: "100kb" }));
+
+  // Liveness: answers instantly and NEVER touches the database, so uptime pings do not keep Neon awake.
+  app.get("/health", (_req, res) => {
+    res.json({ status: "ok", uptime_seconds: Math.round(process.uptime()) });
+  });
+  // Readiness: checks the database.
+  app.get("/ready", async (_req, res) => {
+    await db.execute(sql`select 1`);
+    res.json({ status: "ready" });
+  });
+
+  app.use("/api", limiters.api);
+  app.use("/api", authRoutes(db, limiters));
+  app.use("/api", commerceRoutes(db));
+  app.use("/api", orderRoutes(db, config.sim));
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: { code: "NOT_FOUND", message: "No such endpoint." } });
+  });
+  app.use(errorHandler);
+  return app;
+}
