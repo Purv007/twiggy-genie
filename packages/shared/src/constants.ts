@@ -55,6 +55,7 @@ export const GUARDRAIL_KINDS = [
   "ALLERGEN_BLOCK",
   "DIET_BLOCK",
   "CLOSED_RESTAURANT",
+  "OUT_OF_AREA",
   "CROSS_RESTAURANT_CART",
   "CONFIRMATION_INVALID",
   "HIGH_VALUE_GATE",
@@ -68,3 +69,14 @@ export const HIGH_VALUE_THRESHOLD_INR = 2000;
 export const CONFIRMATION_TTL_SECONDS = 300;
 export const DEFAULT_BUDGET_INR = 500;
 export const MAX_QUANTITY_PER_ITEM = 99;
+
+/** Delivery ETA = prep time + distance-based travel time (README M2). */
+export const DELIVERY = {
+  /** straight-line distance understates real roads */
+  ROAD_FACTOR: 1.3,
+  SPEED_KMH: 25,
+  MIN_TRAVEL_MINUTES: 3,
+} as const;
+
+export const SESSION_TTL_DAYS = 7;
+export const EVAL_TOKEN_TTL_DAYS = 7;
