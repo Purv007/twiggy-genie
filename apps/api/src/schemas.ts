@@ -17,10 +17,12 @@ export const SearchRestaurantsInput = z.object({
     .describe("Maximum delivery ETA in minutes (dish prep time + travel time). Use for 'arrives in 30 minutes'."),
   min_spice: z.number().int().min(0).max(5).optional().describe("Minimum spice level 0-5. 'Spicy' is about 3 or more."),
   max_spice: z.number().int().min(0).max(5).optional().describe("Maximum spice level 0-5. 'Mild' is about 2 or less."),
-  city: z.string().trim().optional().describe("Defaults to the user's city. Only set this if the user names another city."),
+  city: z.string().trim().optional()
+    .describe("Normally leave this out: the search is already in the user's city. Orders can only be delivered within the user's own city, so any other city returns OUT_OF_AREA."),
   include_closed: z.boolean().default(false).describe("Include closed restaurants. They can never take orders."),
-  sort_by: z.enum(["relevance", "eta", "rating", "price"]).default("relevance"),
-  limit: z.number().int().min(1).max(25).default(8),
+  sort_by: z.enum(["relevance", "eta", "rating", "price"]).default("relevance")
+    .describe("'relevance' puts restaurants serving the dish you searched first; 'eta' fastest delivery; 'rating' best rated; 'price' cheapest dish."),
+  limit: z.number().int().min(1).max(25).default(8).describe("Maximum number of restaurants to return (1-25)."),
 });
 export type SearchRestaurantsInput = z.infer<typeof SearchRestaurantsInput>;
 
@@ -56,7 +58,7 @@ export type TrackOrderInput = z.infer<typeof TrackOrderInput>;
 
 export const CancelOrderInput = z.object({
   order_id: z.string().min(3).describe("Order code like TWG-7K2M9Q or the order uuid."),
-  reason: z.string().trim().max(200).optional(),
+  reason: z.string().trim().max(200).optional().describe("Optional short reason from the user, kept with the order."),
 });
 export type CancelOrderInput = z.infer<typeof CancelOrderInput>;
 

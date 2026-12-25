@@ -18,12 +18,12 @@ export function orderRoutes(db: Db, sim: SimConfig): Router {
   });
 
   r.get("/orders", async (req, res) => {
-    res.json({ orders: await listOrders(db, req.auth!.userId, sim) });
+    res.json({ orders: await listOrders(db, req.identity!.userId, sim) });
   });
 
   r.get("/orders/:id", async (req, res) => {
     const id = req.params.id === "latest" ? undefined : String(req.params.id);
-    res.json(await trackOrder(db, req.auth!.userId, { order_id: id }, sim));
+    res.json(await trackOrder(db, req.identity!.userId, { order_id: id }, sim));
   });
 
   r.post("/orders/:id/cancel", async (req, res) => {

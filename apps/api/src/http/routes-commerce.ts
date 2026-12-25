@@ -15,17 +15,17 @@ export function commerceRoutes(db: Db): Router {
       numbers: ["max_price", "min_rating", "max_eta_minutes", "min_spice", "max_spice", "limit"],
       booleans: ["veg_only", "include_closed"],
     });
-    res.json(await searchRestaurants(db, req.auth!.userId, parse(SearchRestaurantsInput, query)));
+    res.json(await searchRestaurants(db, req.identity!.userId, parse(SearchRestaurantsInput, query)));
   });
 
   r.get("/restaurants/:id/menu", async (req, res) => {
     const query = coerceQuery(req.query, { booleans: ["only_safe"] });
     const input = parse(GetMenuInput, { ...query, restaurant_id: req.params.id });
-    res.json(await getMenu(db, req.auth!.userId, input));
+    res.json(await getMenu(db, req.identity!.userId, input));
   });
 
   r.get("/cart", async (req, res) => {
-    res.json(await viewCart(db, req.auth!.userId));
+    res.json(await viewCart(db, req.identity!.userId));
   });
 
   r.post("/cart/items", async (req, res) => {
@@ -38,12 +38,12 @@ export function commerceRoutes(db: Db): Router {
   });
 
   r.delete("/cart", async (req, res) => {
-    await clearCart(db, req.auth!.userId);
-    res.json(await viewCart(db, req.auth!.userId));
+    await clearCart(db, req.identity!.userId);
+    res.json(await viewCart(db, req.identity!.userId));
   });
 
   r.get("/guardrail-events", async (req, res) => {
-    res.json({ events: await listGuardrailEvents(db, req.auth!.userId) });
+    res.json({ events: await listGuardrailEvents(db, req.identity!.userId) });
   });
 
   return r;

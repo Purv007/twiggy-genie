@@ -1,5 +1,5 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
-import { rateLimit } from "express-rate-limit";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { ZodError, type z } from "zod";
 import type { Db } from "../db/client.js";
 import { AppError } from "../errors.js";
@@ -21,12 +21,12 @@ export function requireAuth(db: Db, kinds?: readonly string[]): RequestHandler {
     if (kinds && !kinds.includes(identity.kind)) {
       throw new AppError("UNAUTHENTICATED", "This token type cannot be used here.", { hint: "Log in to get a session token." });
     }
-    req.auth = identity;
+    req.identity = identity;
     next();
   };
 }
 
-export const actorOf = (req: Express.Request): Actor => ({ userId: req.auth!.userId, source: "rest" });
+export const actorOf = (req: Express.Request): Actor => ({ userId: req.identity!.userId, source: "rest" });
 
 const limiterJson = (message: string) => ({ error: { code: "RATE_LIMITED", message } });
 
@@ -37,9 +37,11 @@ export interface RateLimits {
   auth: number;
   /** POST /api/eval/token per IP per minute */
   eval: number;
+  /** MCP calls per token per minute */
+  mcp: number;
 }
 
-export const DEFAULT_RATE_LIMITS: RateLimits = { api: 300, auth: 20, eval: 60 };
+export const DEFAULT_RATE_LIMITS: RateLimits = { api: 300, auth: 20, eval: 60, mcp: 240 };
 
 const limiter = (limit: number, message: string) =>
   rateLimit({ windowMs: 60_000, limit, standardHeaders: "draft-7", legacyHeaders: false, message: limiterJson(message) });
@@ -50,6 +52,15 @@ export function createLimiters(limits: RateLimits) {
     api: limiter(limits.api, "Too many requests. Slow down."),
     auth: limiter(limits.auth, "Too many attempts. Wait a minute and try again."),
     eval: limiter(limits.eval, "Too many token requests."),
+    // MCP clients are keyed by their token, so one noisy agent cannot starve the others behind a shared IP
+    mcp: rateLimit({
+      windowMs: 60_000,
+      limit: limits.mcp,
+      standardHeaders: "draft-7",
+      legacyHeaders: false,
+      keyGenerator: (req) => bearerToken(req.headers.authorization) ?? ipKeyGenerator(req.ip ?? ""),
+      message: { jsonrpc: "2.0", error: { code: -32029, message: "Too many requests. Slow down." }, id: null },
+    }),
   };
 }
 export type Limiters = ReturnType<typeof createLimiters>;

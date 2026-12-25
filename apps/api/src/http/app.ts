@@ -8,6 +8,7 @@ import { DEFAULT_RATE_LIMITS, createLimiters, errorHandler, type RateLimits } fr
 import { authRoutes } from "./routes-auth.js";
 import { commerceRoutes } from "./routes-commerce.js";
 import { orderRoutes } from "./routes-orders.js";
+import { mcpRouter } from "../mcp/http.js";
 
 export interface AppConfig {
   corsOrigins: string[];
@@ -24,7 +25,8 @@ export function createApp(db: Db, config: AppConfig): Express {
   app.use(
     cors({
       origin: (origin, cb) => cb(null, !origin || config.corsOrigins.includes(origin)),
-      allowedHeaders: ["Authorization", "Content-Type"],
+      allowedHeaders: ["Authorization", "Content-Type", "Accept", "Mcp-Protocol-Version", "Mcp-Session-Id", "X-Twiggy-Client"],
+      exposedHeaders: ["Mcp-Session-Id", "WWW-Authenticate"],
       maxAge: 600,
     }),
   );
@@ -40,6 +42,17 @@ export function createApp(db: Db, config: AppConfig): Express {
     res.json({ status: "ready" });
   });
 
+  app.get("/", (_req, res) => {
+    res.json({
+      name: "Twiggy Genie API",
+      status: "ok",
+      mcp_endpoint: "/mcp",
+      health: "/health",
+      docs: "https://github.com/Purv007/twiggy-genie#readme",
+    });
+  });
+
+  app.use(mcpRouter(db, config.sim, limiters.mcp));
   app.use("/api", limiters.api);
   app.use("/api", authRoutes(db, limiters));
   app.use("/api", commerceRoutes(db));

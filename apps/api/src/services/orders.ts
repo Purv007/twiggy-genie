@@ -34,7 +34,7 @@ export async function previewOrder(db: Db, actor: Actor) {
   const needsExtra = quote.extraAckReasons.length > 0;
 
   const summary = {
-    restaurant: quote.restaurant,
+    restaurant: { id: quote.restaurant!.id, name: quote.restaurant!.name, city: quote.restaurant!.city, is_open: quote.restaurant!.isOpen },
     items: quoteItemsView(quote),
     subtotal: quote.subtotal,
     total: quote.total,
