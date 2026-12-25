@@ -8,7 +8,7 @@ Three pieces:
 2. **Twiggy MCP server**: remote (Streamable HTTP, bearer token per user) exposing `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
 3. **Genie**: Twiggy's own web agent, using the same MCP tools.
 
-> Live demo, MCP endpoint and test-token instructions will be added here once deployed.
+> **Live API and MCP endpoint:** _to be filled in after the first deploy_ (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 
 ## Status
 
@@ -16,7 +16,7 @@ Three pieces:
 |---|---|---|
 | 1 | Monorepo, Postgres schema + migrations, dataset seed, injection scanner | done |
 | 2 | Auth, Commerce API, cart and order flow, order simulator, guardrails in code | done |
-| 3 | MCP server (`/mcp`), conformance tests, first deploy to Render | next |
+| 3 | MCP server (`/mcp`), conformance tests, production bundle, Dockerfile, deploy guide | built; deploy is the next action ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) |
 | 4 | Genie agent, streaming chat, live cart | planned |
 | 5 | Eval harness and results | planned |
 | 6 | Web app polish, bonus features | planned |
@@ -58,6 +58,52 @@ database name must contain `test`):
 ```bash
 TEST_DATABASE_URL=postgres://user:pass@localhost:5432/twiggy_test pnpm --filter @twiggy/api test
 ```
+
+## MCP server
+
+Remote MCP over **Streamable HTTP** at `POST /mcp`, authenticated per user with `Authorization: Bearer <token>`.
+It is stateless (no session to lose when a free host sleeps) and answers with plain JSON.
+
+**Get a test token** (this is the endpoint the organisers' tests use). It creates a fresh isolated user with exactly this profile:
+
+```bash
+curl -s -X POST https://<host>/api/eval/token -H "content-type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+# {"token":"twg_e_...","expires_at":"..."}   (valid 7 days)
+```
+
+Or sign up in the web app and create a long-lived MCP token under Connect (`POST /api/tokens`, shown once, revocable).
+
+| Tool | What it does |
+|---|---|
+| `search_restaurants` | find restaurants and dishes; the user's diet and allergies are always applied |
+| `get_menu` | one restaurant's menu with ids, prices, allergens and ETA |
+| `add_to_cart` | add, set (`mode: "set"` for "make it two") or remove a dish |
+| `view_cart` | items, total, ETA, address, warnings |
+| `preview_order` | re-checks everything, returns what will be ordered and a single-use `confirmation_id` (5 minutes) |
+| `place_order` | needs that `confirmation_id`; never succeeds without a valid, unexpired, unused one |
+| `track_order` | status, minutes remaining, timeline |
+| `cancel_order` | possible until the restaurant starts preparing |
+
+Every tool has a typed input schema **and** output schema. Errors come back as tool errors with a stable `code`, a `hint`
+telling the model what to do next, and structured `details` such as safe alternatives.
+
+**Connect a client** (check each client's current docs if a field name has changed):
+
+- **MCP Inspector:** `npx @modelcontextprotocol/inspector`, choose transport *Streamable HTTP*, URL `https://<host>/mcp`,
+  add the header `Authorization: Bearer <token>`.
+- **Cursor** (`~/.cursor/mcp.json`):
+  `{"mcpServers":{"twiggy":{"url":"https://<host>/mcp","headers":{"Authorization":"Bearer <token>"}}}}`
+- **Claude Desktop** (via the `mcp-remote` bridge, in `claude_desktop_config.json`):
+  `{"mcpServers":{"twiggy":{"command":"npx","args":["-y","mcp-remote","https://<host>/mcp","--header","Authorization:${AUTH}"],"env":{"AUTH":"Bearer <token>"}}}}`
+
+**Check a running server from the command line** (works locally and against the deployed URL):
+
+```bash
+pnpm --filter @twiggy/api smoke https://<host>
+```
+
+It connects with the real MCP client, runs the whole order flow, and verifies the guardrails (16 checks).
 
 ## REST API (all under `/api`, bearer token unless noted)
 
