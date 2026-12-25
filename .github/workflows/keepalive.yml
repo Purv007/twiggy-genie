@@ -1,0 +1,21 @@
+# Free web instances (Render) sleep after ~15 minutes without traffic and take about a minute to wake.
+# This pings /health every 10 minutes so the API stays warm for the organisers' tests and for visitors.
+#
+# Setup: repository Settings > Secrets and variables > Actions > Variables > New variable
+#        name: API_URL   value: https://<your-service>.onrender.com   (no trailing slash)
+# Until API_URL is set the job is skipped.
+name: keep-api-warm
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    if: ${{ vars.API_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping /health (waits up to 90 s if the instance is waking up)
+        run: curl --fail --silent --show-error --retry 3 --retry-delay 5 --max-time 90 "${{ vars.API_URL }}/health"
