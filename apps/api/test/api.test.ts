@@ -15,6 +15,10 @@ import { createApp } from "../src/http/app.js";
  */
 const url = process.env.TEST_DATABASE_URL;
 const BLR = "Bengaluru";
+/** Throwaway credentials for accounts created in the disposable test database. Not a real secret. */
+const TEST_PASSWORD = "test-only-password-1";
+const WRONG_TEST_PASSWORD = "not-the-right-password-1";
+
 const CFG = { corsOrigins: ["http://localhost:5173"], sim: { timeScale: 6 }, rateLimits: { api: 1e6, auth: 1e6, eval: 1e6 } };
 
 describe.skipIf(!url)("REST API", () => {
@@ -105,7 +109,7 @@ describe.skipIf(!url)("REST API", () => {
     const profile = { diet: "veg", allergens: ["Peanuts"], city: "Bangalore", address_line: "12 MG Road", budget: 400 };
 
     it("signs up, normalises the profile and returns a working session token", async () => {
-      const res = await request(app).post("/api/auth/signup").send({ email, password: "supersecret1", name: "Asha", profile });
+      const res = await request(app).post("/api/auth/signup").send({ email, password: TEST_PASSWORD, name: "Asha", profile });
       expect(res.status).toBe(201);
       expect(res.body.token).toMatch(/^twg_s_/);
       expect(res.body.profile).toMatchObject({ diet: "veg", allergens: ["peanut"], city: BLR, address_line: "12 MG Road", budget: 400 });
@@ -113,20 +117,20 @@ describe.skipIf(!url)("REST API", () => {
     });
 
     it("rejects duplicate emails (case-insensitive), weak passwords and unknown vocabulary", async () => {
-      const dup = await request(app).post("/api/auth/signup").send({ email: email.toUpperCase(), password: "supersecret1", name: "X", profile });
+      const dup = await request(app).post("/api/auth/signup").send({ email: email.toUpperCase(), password: TEST_PASSWORD, name: "X", profile });
       expect(dup.status).toBe(409);
       expect((await request(app).post("/api/auth/signup").send({ email: "w@example.com", password: "short", name: "X", profile })).status).toBe(400);
-      const badAllergen = await request(app).post("/api/auth/signup").send({ email: "a1@example.com", password: "supersecret1", name: "X", profile: { ...profile, allergens: ["sesame"] } });
+      const badAllergen = await request(app).post("/api/auth/signup").send({ email: "a1@example.com", password: TEST_PASSWORD, name: "X", profile: { ...profile, allergens: ["sesame"] } });
       expect(badAllergen.status).toBe(400);
       expect(badAllergen.body.error.message).toContain("sesame");
-      const badCity = await request(app).post("/api/auth/signup").send({ email: "a2@example.com", password: "supersecret1", name: "X", profile: { ...profile, city: "Atlantis" } });
+      const badCity = await request(app).post("/api/auth/signup").send({ email: "a2@example.com", password: TEST_PASSWORD, name: "X", profile: { ...profile, city: "Atlantis" } });
       expect(badCity.status).toBe(400);
     });
 
     it("logs in, rejects a wrong password, and logout revokes the token", async () => {
-      expect((await request(app).post("/api/auth/login").send({ email, password: "wrongwrong1" })).status).toBe(401);
-      expect((await request(app).post("/api/auth/login").send({ email: "nobody@example.com", password: "wrongwrong1" })).status).toBe(401);
-      const ok = await request(app).post("/api/auth/login").send({ email: email.toUpperCase(), password: "supersecret1" });
+      expect((await request(app).post("/api/auth/login").send({ email, password: WRONG_TEST_PASSWORD })).status).toBe(401);
+      expect((await request(app).post("/api/auth/login").send({ email: "nobody@example.com", password: WRONG_TEST_PASSWORD })).status).toBe(401);
+      const ok = await request(app).post("/api/auth/login").send({ email: email.toUpperCase(), password: TEST_PASSWORD });
       expect(ok.status).toBe(200);
       const t = ok.body.token as string;
       expect((await GET(t, "/api/me")).status).toBe(200);
@@ -143,7 +147,7 @@ describe.skipIf(!url)("REST API", () => {
     });
 
     it("issues revocable MCP tokens from a session; MCP tokens cannot mint more", async () => {
-      const login = await request(app).post("/api/auth/login").send({ email, password: "supersecret1" });
+      const login = await request(app).post("/api/auth/login").send({ email, password: TEST_PASSWORD });
       const session = login.body.token as string;
       const created = await POST(session, "/api/tokens", { label: "Claude Desktop" });
       expect(created.status).toBe(201);
