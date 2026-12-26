@@ -21,7 +21,7 @@ export interface GeminiOptions {
   /** stay below the free-tier requests-per-minute of each model */
   requestsPerMinute?: number;
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
-  /** give up on a model that has not started answering after this long (default 30 s) */
+  /** give up on a model that has not started answering after this long (default 20 s) */
   firstChunkTimeoutMs?: number;
   /** give up on a stream that goes quiet for this long between pieces (default 20 s) */
   idleTimeoutMs?: number;
@@ -101,7 +101,8 @@ export function appendPart(parts: Part[], next: Part): void {
   parts.push(structuredClone(next));
 }
 
-export type FailureAction = { kind: "skip"; cooldownMs: number; why: string } | { kind: "fatal" };
+/** `retryable`: a brief glitch worth one immediate second try on the same model (never for quota, unknown ids or timeouts). */
+export type FailureAction = { kind: "skip"; cooldownMs: number; why: string; retryable?: boolean } | { kind: "fatal" };
 
 /** What to do with a model after an API failure. */
 export function classifyFailure(err: unknown): FailureAction {
@@ -112,14 +113,14 @@ export function classifyFailure(err: unknown): FailureAction {
       const daily = /per ?day|daily|PerDay/i.test(msg);
       return { kind: "skip", cooldownMs: daily ? 30 * 60_000 : 20_000, why: daily ? "daily quota used up" : "rate limited" };
     }
-    if (err.status >= 500) return { kind: "skip", cooldownMs: 15_000, why: `model service error ${err.status}` };
+    if (err.status >= 500) return { kind: "skip", cooldownMs: 15_000, why: `model service error ${err.status}`, retryable: true };
     if (err.status === 404) return { kind: "skip", cooldownMs: 60 * 60_000, why: "model id not found (run: pnpm --filter @twiggy/api genie:models)" };
     if (err.status === 400 || err.status === 403) return { kind: "skip", cooldownMs: 10 * 60_000, why: `request rejected (${err.status}): ${msg.slice(0, 200)}` };
     return { kind: "fatal" };
   }
   if (err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message))) return { kind: "fatal" };
   // network hiccup (fetch failed, socket reset, ...)
-  return { kind: "skip", cooldownMs: 10_000, why: `network error: ${err instanceof Error ? err.message : String(err)}` };
+  return { kind: "skip", cooldownMs: 10_000, why: `network error: ${err instanceof Error ? err.message : String(err)}`, retryable: true };
 }
 
 // ------------------------------------------------------------------ the adapter
@@ -141,7 +142,7 @@ export class GeminiLlm implements LlmClient {
     this.models = opts.models;
     this.rpm = opts.requestsPerMinute ?? 12;
     this.thinking = opts.thinkingLevel ? THINKING[opts.thinkingLevel] : undefined;
-    this.firstChunkTimeoutMs = opts.firstChunkTimeoutMs ?? 30_000;
+    this.firstChunkTimeoutMs = opts.firstChunkTimeoutMs ?? 20_000;
     this.idleTimeoutMs = opts.idleTimeoutMs ?? 20_000;
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? defaultSleep;
@@ -170,25 +171,35 @@ export class GeminiLlm implements LlmClient {
     let lastError: unknown;
 
     for (const model of this.models) {
-      if (!(await this.acquire(model, req.signal))) {
-        problems.push(`${model}: busy or cooling down`);
-        continue;
-      }
-      let streamedText = false;
-      try {
-        for await (const chunk of this.generate(model, req)) {
-          if (chunk.type === "text") streamedText = true;
-          yield chunk;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        if (!(await this.acquire(model, req.signal))) {
+          if (attempt === 1) problems.push(`${model}: busy or cooling down`);
+          break;
         }
-        return;
-      } catch (err) {
-        lastError = err;
-        const action = classifyFailure(err);
-        if (action.kind === "fatal") throw err;
-        if (streamedText) throw new LlmUnavailableError("The model stopped in the middle of its answer. Please try again.", undefined, err);
-        this.cooldownUntil.set(model, this.now() + action.cooldownMs);
-        problems.push(`${model}: ${action.why}`);
-        console.error(`[genie] ${model} failed (${action.why}); trying the next model`);
+        let streamedText = false;
+        try {
+          for await (const chunk of this.generate(model, req)) {
+            if (chunk.type === "text") streamedText = true;
+            yield chunk;
+          }
+          return;
+        } catch (err) {
+          lastError = err;
+          const action = classifyFailure(err);
+          if (action.kind === "fatal") throw err;
+          if (streamedText) throw new LlmUnavailableError("The model stopped in the middle of its answer. Please try again.", undefined, err);
+          // a brief glitch (a 503 or a dropped connection): try the SAME model once more before giving up on it.
+          // This matters when only one model is usable: without it a single hiccup would end the chat.
+          if (action.retryable && attempt === 1) {
+            console.error(`[genie] ${model} failed (${action.why}); retrying once`);
+            await this.sleep(1000, req.signal);
+            continue;
+          }
+          this.cooldownUntil.set(model, this.now() + action.cooldownMs);
+          problems.push(`${model}: ${action.why}`);
+          console.error(`[genie] ${model} failed (${action.why}); trying the next model`);
+          break;
+        }
       }
     }
     throw new LlmUnavailableError(`No model is available right now. ${problems.join("; ")}`, 30, lastError);

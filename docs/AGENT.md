@@ -73,7 +73,9 @@ without the gate, and the server's own refusals (allergen, diet, closed restaura
   a `GENIE_BUSY` event. A per-user limit (40 messages per 10 minutes) protects the shared quota.
 - **Fail fast, never hang.** The Gemini SDK retries failed calls up to 5 times with waits growing to a minute, which would
   freeze a chat on a busy model. The adapter turns that off, gives each model call a 30 s limit to start answering and a 20 s
-  limit between pieces, and treats a timeout like any other failure: cool the model down, try the next one.
+  limit between pieces (both set by `GEMINI_TIMEOUT_SECONDS`, default 20), and treats a timeout like any other failure: cool
+  the model down, try the next one. A brief glitch (a 503 or a dropped connection) gets one immediate retry on the same model,
+  which matters when only one model is usable; quota errors, unknown ids and timeouts are never retried.
 - **Dropped connections.** Tool calls always run to completion and are saved, even if the browser went away; only the model
   stream is cancelled.
 

@@ -23,7 +23,8 @@ The same Dockerfile runs on any host that builds Dockerfiles.
 | `CORS_ORIGINS` | `http://localhost:5173` for now; add the Vercel URL later, comma separated |
 | `SIM_TIME_SCALE` | `6` |
 | `GEMINI_API_KEY` | your Google AI Studio key (free tier, billing off). Without it Genie answers 503 and everything else still works |
-| `GEMINI_MODELS` | `gemini-3.5-flash-lite,gemini-3.1-flash-lite` (confirm with `pnpm --filter @twiggy/api genie:models --ping` first) |
+| `GEMINI_MODELS` | `gemini-3.5-flash-lite` (one model that passed `pnpm --filter @twiggy/api genie:models --ping`; add a second, comma separated, only after it passes too) |
+| `GEMINI_TIMEOUT_SECONDS` | `20` |
 | `GEMINI_RPM` | `12` |
 
    `PORT` is set by Render; the server reads it automatically.

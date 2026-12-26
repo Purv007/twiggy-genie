@@ -9,7 +9,7 @@ const db = createDb(pool);
 
 const models = env.GEMINI_MODELS.split(",").map((m) => m.trim()).filter(Boolean);
 const llm = env.GEMINI_API_KEY
-  ? new GeminiLlm({ apiKey: env.GEMINI_API_KEY, models, requestsPerMinute: env.GEMINI_RPM, thinkingLevel: env.GENIE_THINKING_LEVEL })
+  ? new GeminiLlm({ apiKey: env.GEMINI_API_KEY, models, requestsPerMinute: env.GEMINI_RPM, firstChunkTimeoutMs: env.GEMINI_TIMEOUT_SECONDS * 1000, idleTimeoutMs: env.GEMINI_TIMEOUT_SECONDS * 1000, thinkingLevel: env.GENIE_THINKING_LEVEL })
   : null;
 
 const app = createApp(db, {

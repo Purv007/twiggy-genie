@@ -115,7 +115,7 @@ See [docs/AGENT.md](docs/AGENT.md).
 Try it in your terminal (real Gemini, your database; creates a fresh test user):
 
 ```bash
-pnpm --filter @twiggy/api genie:models --ping      # which model ids your key can use, and a live check
+pnpm --filter @twiggy/api genie:models --ping      # which model ids your key can use, and a live check (one request per model)
 pnpm --filter @twiggy/api genie:chat --diet veg --allergens peanut --city Pune --budget 400
 ```
 

@@ -28,11 +28,12 @@ console.log(`Models your key can call with generateContent (${usable.length}):\n
 const text = usable.filter((id) => !/(tts|image|live|audio|embedding|robotics|computer-use|veo|imagen|transcribe|native)/i.test(id));
 for (const id of text) console.log(`  ${id}`);
 console.log("\nPut your choices, best first, in .env, for example:");
-console.log("  GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.1-flash-lite");
+console.log("  GEMINI_MODELS=gemini-3.5-flash-lite");
+console.log("Many keys have only ONE model that answers reliably; use --ping and keep only the ones that say ok with a function call.");
 console.log("Cross-check the free daily limits at https://aistudio.google.com/rate-limit (the Flash-Lite models had 500 requests/day).");
 
 if (ping) {
-  const configured = (process.env.GEMINI_MODELS ?? "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",").map((s) => s.trim()).filter(Boolean);
+  const configured = (process.env.GEMINI_MODELS ?? "gemini-3.5-flash-lite").split(",").map((s) => s.trim()).filter(Boolean);
   console.log(`\nPinging the configured models: ${configured.join(", ")}\n`);
   for (const model of configured) {
     const started = Date.now();
@@ -43,9 +44,9 @@ if (ping) {
         config: {
           systemInstruction: "You are a shopping assistant. Always use a tool when one fits.",
           tools: [{ functionDeclarations: [{ name: "view_cart", description: "Shows the cart.", parametersJsonSchema: { type: "object", properties: {} } }] }],
-          // fail fast: no SDK retries (they can stall for minutes on a busy model) and a hard 30 s limit
+          // fail fast: no SDK retries (they can stall for minutes on a busy model) and a hard time limit (GEMINI_TIMEOUT_SECONDS, default 20)
           httpOptions: { retryOptions: { attempts: 1 } },
-          abortSignal: AbortSignal.timeout(30_000),
+          abortSignal: AbortSignal.timeout(Number(process.env.GEMINI_TIMEOUT_SECONDS ?? 20) * 1000),
         },
       });
       const calls = res.functionCalls?.map((c) => c.name) ?? [];
@@ -56,7 +57,7 @@ if (ping) {
         const hint = err.status === 429 ? " (rate limited or quota used up for this model)" : err.status === 404 ? " (this model id does not exist for your key)" : "";
         console.log(`  FAIL ${model}  ${took}  HTTP ${err.status}${hint}: ${err.message.slice(0, 200)}`);
       } else if (err instanceof Error && /timeout|abort/i.test(`${err.name} ${err.message}`)) {
-        console.log(`  FAIL ${model}  ${took}  no answer within 30 s (the model is overloaded or stuck; Genie will skip it and use the next one)`);
+        console.log(`  FAIL ${model}  ${took}  no answer in time (the model is overloaded or stuck; Genie will skip it and use the next one)`);
       } else {
         console.log(`  FAIL ${model}  ${took}  ${err instanceof Error ? err.message.slice(0, 220) : String(err)}`);
       }

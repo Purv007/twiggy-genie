@@ -160,10 +160,11 @@ describe("GeminiLlm", () => {
   });
 
   it("falls back on unknown model ids (404) and server errors", async () => {
+    const quick = { sleep: async () => {} };
     const { client } = fakeClient({ m2: [() => gen(chunk([{ text: "ok" }])), () => gen(chunk([{ text: "ok" }]))], m3: [() => gen(chunk([{ text: "ok" }]))] });
-    expect(((await collect(new GeminiLlm({ models: ["nope", "m2"], client }))).at(-1) as any).model).toBe("m2");
-    const { client: c2 } = fakeClient({ a: [() => { throw apiError(503); }], b: [() => gen(chunk([{ text: "ok" }]))] });
-    expect(((await collect(new GeminiLlm({ models: ["a", "b"], client: c2 }))).at(-1) as any).model).toBe("b");
+    expect(((await collect(new GeminiLlm({ models: ["nope", "m2"], client, ...quick }))).at(-1) as any).model).toBe("m2");
+    const { client: c2 } = fakeClient({ a: [() => { throw apiError(503); }, () => { throw apiError(503); }], b: [() => gen(chunk([{ text: "ok" }]))] });
+    expect(((await collect(new GeminiLlm({ models: ["a", "b"], client: c2, ...quick }))).at(-1) as any).model).toBe("b");
   });
 
   it("does NOT fall back once text has reached the user (it would repeat the answer)", async () => {
@@ -179,8 +180,8 @@ describe("GeminiLlm", () => {
   });
 
   it("raises LlmUnavailableError naming every model when none can answer", async () => {
-    const { client } = fakeClient({ a: [() => { throw apiError(429, "quota per day"); }], b: [() => { throw apiError(500); }] });
-    const err = await collect(new GeminiLlm({ models: ["a", "b"], client })).catch((e) => e);
+    const { client } = fakeClient({ a: [() => { throw apiError(429, "quota per day"); }], b: [() => { throw apiError(500); }, () => { throw apiError(500); }] });
+    const err = await collect(new GeminiLlm({ models: ["a", "b"], client, sleep: async () => {} })).catch((e) => e);
     expect(err).toBeInstanceOf(LlmUnavailableError);
     expect(err.message).toContain("a: daily quota used up");
     expect(err.message).toContain("b: model service error 500");
@@ -307,5 +308,60 @@ describe("timeouts: a stalled model must never stall Genie", () => {
     expect(err).toBeInstanceOf(LlmUnavailableError);
     expect(err.message).toMatch(/a: timed out/);
     expect(err.message).toMatch(/b: timed out/);
+  });
+});
+
+describe("one quick retry for brief glitches (matters when only one model is usable)", () => {
+  it("a single 503 on the only model is retried once and the user never notices", async () => {
+    const slept: number[] = [];
+    const { client, calls } = fakeClient({ only: [() => { throw apiError(503, "high demand"); }, () => gen(chunk([{ text: "Here you go" }]))] });
+    const llm = new GeminiLlm({ models: ["only"], client, sleep: async (ms) => { slept.push(ms); } });
+    const out = await collect(llm);
+    expect((out.at(-1) as any).model).toBe("only");
+    expect(calls).toHaveLength(2);
+    expect(slept).toEqual([1000]);
+  });
+
+  it("a dropped connection is retried once too", async () => {
+    const { client, calls } = fakeClient({ only: [() => { throw new TypeError("fetch failed"); }, () => gen(chunk([{ text: "ok" }]))] });
+    const out = await collect(new GeminiLlm({ models: ["only"], client, sleep: async () => {} }));
+    expect((out.at(-1) as any).type).toBe("final");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("two failures in a row end the attempt and cool the model down", async () => {
+    const { client, calls } = fakeClient({ only: [() => { throw apiError(503); }, () => { throw apiError(503); }, () => gen(chunk([{ text: "later" }]))] });
+    const llm = new GeminiLlm({ models: ["only"], client, sleep: async () => {} });
+    await expect(collect(llm)).rejects.toBeInstanceOf(LlmUnavailableError);
+    expect(calls).toHaveLength(2);
+    // cooling down: the next message does not hammer the struggling model
+    await expect(collect(llm)).rejects.toBeInstanceOf(LlmUnavailableError);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("is NOT retried for quota, unknown models or timeouts (a second try would only waste time)", async () => {
+    for (const failure of [apiError(429, "rate limited"), apiError(404, "gone"), apiError(400, "bad request")]) {
+      const { client, calls } = fakeClient({ only: [() => { throw failure; }, () => gen(chunk([{ text: "x" }]))] });
+      await expect(collect(new GeminiLlm({ models: ["only"], client, sleep: async () => {} }))).rejects.toBeInstanceOf(LlmUnavailableError);
+      expect(calls).toHaveLength(1);
+    }
+    const { client, calls } = fakeClient({ only: [hangUntilAborted, () => gen(chunk([{ text: "x" }]))] });
+    await expect(collect(new GeminiLlm({ models: ["only"], client, firstChunkTimeoutMs: 30 }))).rejects.toBeInstanceOf(LlmUnavailableError);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("never retries after text has reached the user", async () => {
+    const { client, calls } = fakeClient({ only: [() => genThenThrow(chunk([{ text: "Half " }]), apiError(503)), () => gen(chunk([{ text: "dupe" }]))] });
+    await expect(collect(new GeminiLlm({ models: ["only"], client, sleep: async () => {} }))).rejects.toBeInstanceOf(LlmUnavailableError);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a retry still respects the per-minute window", async () => {
+    let clock = 9_000_000;
+    const { client, calls } = fakeClient({ only: [() => { throw apiError(503); }, () => gen(chunk([{ text: "x" }]))] });
+    const llm = new GeminiLlm({ models: ["only"], client, requestsPerMinute: 1, now: () => clock, sleep: async (ms) => { clock += ms; } });
+    // the first attempt uses the only slot in the window, so the retry is refused and the model is reported busy
+    await expect(collect(llm)).rejects.toBeInstanceOf(LlmUnavailableError);
+    expect(calls).toHaveLength(1);
   });
 });

@@ -36,7 +36,7 @@ const c = process.stdout.isTTY ? { dim: "\x1b[2m", bold: "\x1b[1m", red: "\x1b[3
 const pool = createPool(env.DATABASE_URL);
 const db = createDb(pool);
 const models = env.GEMINI_MODELS.split(",").map((m) => m.trim()).filter(Boolean);
-const llm = new GeminiLlm({ apiKey: env.GEMINI_API_KEY, models, requestsPerMinute: env.GEMINI_RPM, thinkingLevel: env.GENIE_THINKING_LEVEL });
+const llm = new GeminiLlm({ apiKey: env.GEMINI_API_KEY, models, requestsPerMinute: env.GEMINI_RPM, firstChunkTimeoutMs: env.GEMINI_TIMEOUT_SECONDS * 1000, idleTimeoutMs: env.GEMINI_TIMEOUT_SECONDS * 1000, thinkingLevel: env.GENIE_THINKING_LEVEL });
 
 const allergens = (values.allergens ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 const user = await createEvalUser(db, { diet: values.diet!, allergens, city: values.city!, budget: Number(values.budget) });
