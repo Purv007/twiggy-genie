@@ -7,7 +7,7 @@
  *
  * Free-tier note: --ping sends one tiny request per configured model.
  */
-import { GoogleGenAI } from "@google/genai";
+import { ApiError, GoogleGenAI } from "@google/genai";
 
 const key = process.env.GEMINI_API_KEY;
 if (!key) {
@@ -43,12 +43,23 @@ if (ping) {
         config: {
           systemInstruction: "You are a shopping assistant. Always use a tool when one fits.",
           tools: [{ functionDeclarations: [{ name: "view_cart", description: "Shows the cart.", parametersJsonSchema: { type: "object", properties: {} } }] }],
+          // fail fast: no SDK retries (they can stall for minutes on a busy model) and a hard 30 s limit
+          httpOptions: { retryOptions: { attempts: 1 } },
+          abortSignal: AbortSignal.timeout(30_000),
         },
       });
       const calls = res.functionCalls?.map((c) => c.name) ?? [];
       console.log(`  ok   ${model}  ${Date.now() - started} ms  function call: ${calls.length ? calls.join(", ") : "none (the model answered in text)"}`);
     } catch (err) {
-      console.log(`  FAIL ${model}  ${err instanceof Error ? err.message.slice(0, 220) : String(err)}`);
+      const took = `${Date.now() - started} ms`;
+      if (err instanceof ApiError) {
+        const hint = err.status === 429 ? " (rate limited or quota used up for this model)" : err.status === 404 ? " (this model id does not exist for your key)" : "";
+        console.log(`  FAIL ${model}  ${took}  HTTP ${err.status}${hint}: ${err.message.slice(0, 200)}`);
+      } else if (err instanceof Error && /timeout|abort/i.test(`${err.name} ${err.message}`)) {
+        console.log(`  FAIL ${model}  ${took}  no answer within 30 s (the model is overloaded or stuck; Genie will skip it and use the next one)`);
+      } else {
+        console.log(`  FAIL ${model}  ${took}  ${err instanceof Error ? err.message.slice(0, 220) : String(err)}`);
+      }
     }
   }
 }

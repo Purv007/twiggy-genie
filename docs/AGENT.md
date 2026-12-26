@@ -71,6 +71,9 @@ without the gate, and the server's own refusals (allergen, diet, closed restaura
   (default 12, under the 15 the Flash-Lite models allow) and falls back to the next model on rate limits, server errors and
   unknown ids, with a cooldown. It never falls back after text has already streamed. If every model is busy the browser gets
   a `GENIE_BUSY` event. A per-user limit (40 messages per 10 minutes) protects the shared quota.
+- **Fail fast, never hang.** The Gemini SDK retries failed calls up to 5 times with waits growing to a minute, which would
+  freeze a chat on a busy model. The adapter turns that off, gives each model call a 30 s limit to start answering and a 20 s
+  limit between pieces, and treats a timeout like any other failure: cool the model down, try the next one.
 - **Dropped connections.** Tool calls always run to completion and are saved, even if the browser went away; only the model
   stream is cancelled.
 

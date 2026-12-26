@@ -1,7 +1,7 @@
 import { ApiError } from "@google/genai";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { GeminiLlm, appendPart, classifyFailure, sanitizeSchema, toToolDeclarations, type GeminiClientLike } from "../src/genie/gemini.js";
+import { GeminiLlm, GeminiTimeoutError, appendPart, classifyFailure, sanitizeSchema, toToolDeclarations, type GeminiClientLike } from "../src/genie/gemini.js";
 import { LlmUnavailableError, type LlmChunk, type LlmRequest, type Part } from "../src/genie/llm.js";
 import { AddToCartInput, SearchRestaurantsInput } from "../src/schemas.js";
 
@@ -21,7 +21,7 @@ async function collect(llm: GeminiLlm, r: LlmRequest = req): Promise<LlmChunk[]>
 }
 
 /** A fake SDK client: each call pops the next behaviour for that model and records the request. */
-function fakeClient(behaviour: Record<string, (() => AsyncGenerator<any> | Promise<AsyncGenerator<any>>)[]>) {
+function fakeClient(behaviour: Record<string, ((params: any) => AsyncGenerator<any> | Promise<AsyncGenerator<any>>)[]>) {
   const calls: { model: string; params: any }[] = [];
   const client: GeminiClientLike = {
     models: {
@@ -29,7 +29,7 @@ function fakeClient(behaviour: Record<string, (() => AsyncGenerator<any> | Promi
         calls.push({ model: params.model, params });
         const next = behaviour[params.model]?.shift();
         if (!next) throw apiError(404, "model not found");
-        return (await next()) as never;
+        return (await next(params)) as never;
       },
     },
   };
@@ -234,5 +234,78 @@ describe("GeminiLlm", () => {
     const { client, calls } = fakeClient({ m1: [() => gen(chunk([{ text: "x" }]))] });
     await collect(new GeminiLlm({ models: ["m1"], client, thinkingLevel: "low" }));
     expect(calls[0]!.params.config.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+  });
+});
+
+/** A stream that never produces anything until the request is cancelled, like a stalled or retrying model. */
+function hangUntilAborted(params: any): AsyncGenerator<any> {
+  return (async function* () {
+    await new Promise<never>((_, reject) => {
+      const signal: AbortSignal = params.config.abortSignal;
+      if (signal.aborted) reject(signal.reason);
+      signal.addEventListener("abort", () => reject(signal.reason));
+    });
+  })();
+}
+async function* textThenHang(params: any, text: string) {
+  yield chunk([{ text }]);
+  yield* hangUntilAborted(params);
+}
+
+describe("timeouts: a stalled model must never stall Genie", () => {
+  it("a model that never starts answering is abandoned and the next model is used", async () => {
+    const { client, calls } = fakeClient({ slow: [hangUntilAborted], fast: [() => gen(chunk([{ text: "hi" }])), () => gen(chunk([{ text: "again" }]))] });
+    const llm = new GeminiLlm({ models: ["slow", "fast"], client, firstChunkTimeoutMs: 40 });
+    const started = Date.now();
+    const out = await collect(llm);
+    expect((out.at(-1) as any).model).toBe("fast");
+    expect(Date.now() - started).toBeLessThan(1500);
+    // and it is cooled down, so the next message does not wait on it again
+    expect(((await collect(llm)).at(-1) as any).model).toBe("fast");
+    expect(calls.map((c) => c.model)).toEqual(["slow", "fast", "fast"]);
+  });
+
+  it("a stream that goes quiet after some text ends with a clear error and does NOT repeat the answer on another model", async () => {
+    const { client, calls } = fakeClient({ m1: [(p) => textThenHang(p, "Partial answer ")], m2: [() => gen(chunk([{ text: "never used" }]))] });
+    const llm = new GeminiLlm({ models: ["m1", "m2"], client, firstChunkTimeoutMs: 1000, idleTimeoutMs: 40 });
+    const seen: string[] = [];
+    await expect((async () => { for await (const c of llm.stream(req)) if (c.type === "text") seen.push(c.delta); })()).rejects.toBeInstanceOf(LlmUnavailableError);
+    expect(seen).toEqual(["Partial answer "]);
+    expect(calls.map((c) => c.model)).toEqual(["m1"]);
+  });
+
+  it("the caller leaving is still an abort, not a timeout: no fallback, original error rethrown", async () => {
+    const { client, calls } = fakeClient({ m1: [hangUntilAborted], m2: [() => gen(chunk([{ text: "x" }]))] });
+    const llm = new GeminiLlm({ models: ["m1", "m2"], client, firstChunkTimeoutMs: 5000 });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 30);
+    const err = await collect(llm, { ...req, signal: ac.signal }).catch((e) => e);
+    expect(err).not.toBeInstanceOf(LlmUnavailableError);
+    expect(err).not.toBeInstanceOf(GeminiTimeoutError);
+    expect(err.name).toBe("AbortError");
+    expect(calls.map((c) => c.model)).toEqual(["m1"]);
+  });
+
+  it("turns the SDK's own retries off (they can stall a request for minutes) and hands it a cancellable signal", async () => {
+    const { client, calls } = fakeClient({ m1: [() => gen(chunk([{ text: "ok" }]))] });
+    await collect(new GeminiLlm({ models: ["m1"], client }));
+    const config = calls[0]!.params.config;
+    expect(config.httpOptions).toEqual({ retryOptions: { attempts: 1 } });
+    expect(config.abortSignal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("classifies a timeout as a recoverable model failure with a cooldown", () => {
+    const action = classifyFailure(new GeminiTimeoutError("m1", 30_000)) as any;
+    expect(action.kind).toBe("skip");
+    expect(action.cooldownMs).toBe(60_000);
+    expect(action.why).toContain("timed out after 30 s");
+  });
+
+  it("reports every model's timeout when none answers in time", async () => {
+    const { client } = fakeClient({ a: [hangUntilAborted], b: [hangUntilAborted] });
+    const err = await collect(new GeminiLlm({ models: ["a", "b"], client, firstChunkTimeoutMs: 30 })).catch((e) => e);
+    expect(err).toBeInstanceOf(LlmUnavailableError);
+    expect(err.message).toMatch(/a: timed out/);
+    expect(err.message).toMatch(/b: timed out/);
   });
 });

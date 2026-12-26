@@ -21,12 +21,27 @@ export interface GeminiOptions {
   /** stay below the free-tier requests-per-minute of each model */
   requestsPerMinute?: number;
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
+  /** give up on a model that has not started answering after this long (default 30 s) */
+  firstChunkTimeoutMs?: number;
+  /** give up on a stream that goes quiet for this long between pieces (default 20 s) */
+  idleTimeoutMs?: number;
   client?: GeminiClientLike;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 const MAX_WAIT_MS = 8_000;
+
+/** A model call that stalled. Treated like any other model failure: cool the model down and try the next one. */
+export class GeminiTimeoutError extends Error {
+  constructor(
+    readonly model: string,
+    readonly afterMs: number,
+  ) {
+    super(`${model} did not answer within ${Math.round(afterMs / 1000)} s`);
+    this.name = "TimeoutError";
+  }
+}
 const THINKING: Record<NonNullable<GeminiOptions["thinkingLevel"]>, ThinkingLevel> = {
   minimal: ThinkingLevel.MINIMAL,
   low: ThinkingLevel.LOW,
@@ -90,6 +105,7 @@ export type FailureAction = { kind: "skip"; cooldownMs: number; why: string } | 
 
 /** What to do with a model after an API failure. */
 export function classifyFailure(err: unknown): FailureAction {
+  if (err instanceof GeminiTimeoutError) return { kind: "skip", cooldownMs: 60_000, why: `timed out after ${Math.round(err.afterMs / 1000)} s` };
   if (err instanceof ApiError) {
     const msg = err.message ?? "";
     if (err.status === 429) {
@@ -112,6 +128,8 @@ export class GeminiLlm implements LlmClient {
   private readonly models: string[];
   private readonly rpm: number;
   private readonly thinking?: ThinkingLevel;
+  private readonly firstChunkTimeoutMs: number;
+  private readonly idleTimeoutMs: number;
   private readonly now: () => number;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly windows = new Map<string, number[]>();
@@ -123,6 +141,8 @@ export class GeminiLlm implements LlmClient {
     this.models = opts.models;
     this.rpm = opts.requestsPerMinute ?? 12;
     this.thinking = opts.thinkingLevel ? THINKING[opts.thinkingLevel] : undefined;
+    this.firstChunkTimeoutMs = opts.firstChunkTimeoutMs ?? 30_000;
+    this.idleTimeoutMs = opts.idleTimeoutMs ?? 20_000;
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? defaultSleep;
   }
@@ -175,35 +195,65 @@ export class GeminiLlm implements LlmClient {
   }
 
   private async *generate(model: string, req: LlmRequest): AsyncGenerator<LlmChunk> {
+    // One controller covers both the caller leaving and our own timeouts, so a stalled request is always cancelled.
+    const ac = new AbortController();
+    const onCallerAbort = () => ac.abort(req.signal?.reason ?? new Error("aborted"));
+    if (req.signal?.aborted) onCallerAbort();
+    req.signal?.addEventListener("abort", onCallerAbort, { once: true });
+
+    let timedOutAfter = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = (ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOutAfter = ms;
+        ac.abort(new GeminiTimeoutError(model, ms));
+      }, ms);
+    };
+
     const config: Record<string, unknown> = {
       systemInstruction: req.system,
       tools: [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parametersJsonSchema })) }],
-      abortSignal: req.signal,
+      abortSignal: ac.signal,
+      // The SDK retries failed calls up to 5 times with waits growing to a minute. Here a failure should be fast:
+      // the fallback chain moves on to the next model instead.
+      httpOptions: { retryOptions: { attempts: 1 } },
     };
     // Google recommends the default temperature for Gemini 3, so none is set here.
     if (this.thinking) config.thinkingConfig = { thinkingLevel: this.thinking };
 
-    const stream = await this.ai.models.generateContentStream({ model, contents: req.contents, config });
+    try {
+      arm(this.firstChunkTimeoutMs);
+      const stream = await this.ai.models.generateContentStream({ model, contents: req.contents, config });
 
-    const parts: Part[] = [];
-    const usage: Usage = { promptTokens: 0, outputTokens: 0, thoughtTokens: 0 };
+      const parts: Part[] = [];
+      const usage: Usage = { promptTokens: 0, outputTokens: 0, thoughtTokens: 0 };
 
-    for await (const chunk of stream) {
-      const meta = chunk.usageMetadata;
-      if (meta) {
-        usage.promptTokens = meta.promptTokenCount ?? usage.promptTokens;
-        usage.outputTokens = meta.candidatesTokenCount ?? usage.outputTokens;
-        usage.thoughtTokens = meta.thoughtsTokenCount ?? usage.thoughtTokens;
-      }
-      for (const raw of chunk.candidates?.[0]?.content?.parts ?? []) {
-        const part = raw as Part;
-        if (part.thought) continue; // thought summaries are never shown or stored
-        if (typeof part.text === "string" && part.text.length > 0 && !part.functionCall) {
-          yield { type: "text", delta: part.text };
+      for await (const chunk of stream) {
+        arm(this.idleTimeoutMs);
+        const meta = chunk.usageMetadata;
+        if (meta) {
+          usage.promptTokens = meta.promptTokenCount ?? usage.promptTokens;
+          usage.outputTokens = meta.candidatesTokenCount ?? usage.outputTokens;
+          usage.thoughtTokens = meta.thoughtsTokenCount ?? usage.thoughtTokens;
         }
-        appendPart(parts, part);
+        for (const raw of chunk.candidates?.[0]?.content?.parts ?? []) {
+          const part = raw as Part;
+          if (part.thought) continue; // thought summaries are never shown or stored
+          if (typeof part.text === "string" && part.text.length > 0 && !part.functionCall) {
+            yield { type: "text", delta: part.text };
+          }
+          appendPart(parts, part);
+        }
       }
+      yield { type: "final", parts, usage, model };
+    } catch (err) {
+      // our own timeout (not the caller leaving) becomes a normal, recoverable model failure
+      if (timedOutAfter > 0 && !req.signal?.aborted) throw new GeminiTimeoutError(model, timedOutAfter);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      req.signal?.removeEventListener("abort", onCallerAbort);
     }
-    yield { type: "final", parts, usage, model };
   }
 }
