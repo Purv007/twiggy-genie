@@ -11,6 +11,11 @@ export const envSchema = z.object({
   ),
   DATABASE_URL_DIRECT: optional(z.string()),
   GEMINI_API_KEY: optional(z.string()),
+  /** model ids in order of preference; run `pnpm --filter @twiggy/api genie:models` to see the ids your key can use */
+  GEMINI_MODELS: z.preprocess(blankToUndefined, z.string().default("gemini-3.5-flash-lite,gemini-3.1-flash-lite")),
+  /** stay under the free-tier requests per minute of each model */
+  GEMINI_RPM: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(1000).default(12)),
+  GENIE_THINKING_LEVEL: optional(z.enum(["minimal", "low", "medium", "high"])),
   PORT: z.preprocess(blankToUndefined, z.coerce.number().int().positive().default(8080)),
   CORS_ORIGINS: z.preprocess(blankToUndefined, z.string().default("http://localhost:5173")),
   /** simulated minutes per real minute: 6 makes a 36-minute delivery take 6 real minutes */

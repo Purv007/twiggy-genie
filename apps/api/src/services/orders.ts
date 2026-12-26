@@ -290,3 +290,32 @@ export async function cancelOrder(db: Db, actor: Actor, input: CancelOrderInput,
   });
 }
 
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(t);
+      resolve();
+    });
+  });
+
+/**
+ * Follows one order until it is delivered or cancelled. Yields on every status change and then about every
+ * 15 seconds with the updated minutes remaining. Sleeps until the next stage is due instead of polling hard,
+ * so a watched order costs almost nothing.
+ */
+export async function* watchOrder(db: Db, userId: string, idOrCode: string | undefined, sim: SimConfig, signal?: AbortSignal) {
+  let lastStatus: string | null = null;
+  while (!signal?.aborted) {
+    const now = new Date();
+    const order = await syncStatus(db, await findOrder(db, userId, idOrCode), now);
+    const view = await orderView(db, order, sim, now);
+    yield { view, changed: view.status !== lastStatus };
+    lastStatus = view.status;
+    if (view.status === "DELIVERED" || view.status === "CANCELLED") return;
+    const upcoming = [order.acceptDueAt, order.prepareDueAt, order.dispatchDueAt, order.deliverDueAt].map((d) => d.getTime()).filter((t) => t > now.getTime());
+    const untilNext = upcoming.length ? Math.min(...upcoming) - now.getTime() + 50 : 1000;
+    await sleep(Math.min(Math.max(untilNext, 250), 15_000), signal);
+  }
+}

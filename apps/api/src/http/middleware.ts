@@ -39,9 +39,11 @@ export interface RateLimits {
   eval: number;
   /** MCP calls per token per minute */
   mcp: number;
+  /** Genie chat messages per token per 10 minutes (protects the free AI quota) */
+  genie: number;
 }
 
-export const DEFAULT_RATE_LIMITS: RateLimits = { api: 300, auth: 20, eval: 60, mcp: 240 };
+export const DEFAULT_RATE_LIMITS: RateLimits = { api: 300, auth: 20, eval: 60, mcp: 240, genie: 40 };
 
 const limiter = (limit: number, message: string) =>
   rateLimit({ windowMs: 60_000, limit, standardHeaders: "draft-7", legacyHeaders: false, message: limiterJson(message) });
@@ -60,6 +62,14 @@ export function createLimiters(limits: RateLimits) {
       legacyHeaders: false,
       keyGenerator: (req) => bearerToken(req.headers.authorization) ?? ipKeyGenerator(req.ip ?? ""),
       message: { jsonrpc: "2.0", error: { code: -32029, message: "Too many requests. Slow down." }, id: null },
+    }),
+    genie: rateLimit({
+      windowMs: 600_000,
+      limit: limits.genie,
+      standardHeaders: "draft-7",
+      legacyHeaders: false,
+      keyGenerator: (req) => bearerToken(req.headers.authorization) ?? ipKeyGenerator(req.ip ?? ""),
+      message: limiterJson("You are chatting very fast. Give Genie a minute."),
     }),
   };
 }

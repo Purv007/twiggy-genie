@@ -9,11 +9,15 @@ import { authRoutes } from "./routes-auth.js";
 import { commerceRoutes } from "./routes-commerce.js";
 import { orderRoutes } from "./routes-orders.js";
 import { mcpRouter } from "../mcp/http.js";
+import type { LlmClient } from "../genie/llm.js";
+import { genieRoutes } from "./routes-genie.js";
 
 export interface AppConfig {
   corsOrigins: string[];
   sim: SimConfig;
   rateLimits?: Partial<RateLimits>;
+  /** the model behind Genie; null switches Genie off (the endpoint then answers 503) */
+  genie?: { llm: LlmClient | null };
 }
 
 export function createApp(db: Db, config: AppConfig): Express {
@@ -57,6 +61,7 @@ export function createApp(db: Db, config: AppConfig): Express {
   app.use("/api", authRoutes(db, limiters));
   app.use("/api", commerceRoutes(db));
   app.use("/api", orderRoutes(db, config.sim));
+  app.use("/api", genieRoutes(db, config.sim, config.genie?.llm ?? null, limiters));
 
   app.use((_req, res) => {
     res.status(404).json({ error: { code: "NOT_FOUND", message: "No such endpoint." } });

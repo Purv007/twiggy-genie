@@ -17,6 +17,7 @@ export type ErrorCode =
   | "CONFIRMATION_INVALID"
   | "EXTRA_ACK_REQUIRED"
   | "ORDER_NOT_CANCELLABLE"
+  | "GENIE_UNAVAILABLE"
   | "INTERNAL";
 
 export const HTTP_STATUS: Record<ErrorCode, number> = {
@@ -34,6 +35,7 @@ export const HTTP_STATUS: Record<ErrorCode, number> = {
   CONFIRMATION_INVALID: 422,
   EXTRA_ACK_REQUIRED: 422,
   ORDER_NOT_CANCELLABLE: 409,
+  GENIE_UNAVAILABLE: 503,
   INTERNAL: 500,
 };
 
