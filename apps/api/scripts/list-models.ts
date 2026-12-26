@@ -1,0 +1,54 @@
+/**
+ * Shows which Gemini model ids YOUR key can use, and (with --ping) checks that the models configured in
+ * GEMINI_MODELS really answer, including a function call, which is what Genie depends on.
+ *
+ *   pnpm --filter @twiggy/api genie:models
+ *   pnpm --filter @twiggy/api genie:models --ping
+ *
+ * Free-tier note: --ping sends one tiny request per configured model.
+ */
+import { GoogleGenAI } from "@google/genai";
+
+const key = process.env.GEMINI_API_KEY;
+if (!key) {
+  console.error("GEMINI_API_KEY is not set. Put it in the .env file at the repository root (see .env.example).");
+  process.exit(1);
+}
+const ping = process.argv.includes("--ping");
+const ai = new GoogleGenAI({ apiKey: key });
+
+const usable: string[] = [];
+for await (const m of await ai.models.list()) {
+  const id = (m.name ?? "").replace(/^models\//, "");
+  if (/^(gemini|gemma)/i.test(id) && m.supportedActions?.includes("generateContent")) usable.push(id);
+}
+usable.sort();
+
+console.log(`Models your key can call with generateContent (${usable.length}):\n`);
+const text = usable.filter((id) => !/(tts|image|live|audio|embedding|robotics|computer-use|veo|imagen|transcribe|native)/i.test(id));
+for (const id of text) console.log(`  ${id}`);
+console.log("\nPut your choices, best first, in .env, for example:");
+console.log("  GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.1-flash-lite");
+console.log("Cross-check the free daily limits at https://aistudio.google.com/rate-limit (the Flash-Lite models had 500 requests/day).");
+
+if (ping) {
+  const configured = (process.env.GEMINI_MODELS ?? "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",").map((s) => s.trim()).filter(Boolean);
+  console.log(`\nPinging the configured models: ${configured.join(", ")}\n`);
+  for (const model of configured) {
+    const started = Date.now();
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents: [{ role: "user", parts: [{ text: "What is in my cart? Use the tool." }] }],
+        config: {
+          systemInstruction: "You are a shopping assistant. Always use a tool when one fits.",
+          tools: [{ functionDeclarations: [{ name: "view_cart", description: "Shows the cart.", parametersJsonSchema: { type: "object", properties: {} } }] }],
+        },
+      });
+      const calls = res.functionCalls?.map((c) => c.name) ?? [];
+      console.log(`  ok   ${model}  ${Date.now() - started} ms  function call: ${calls.length ? calls.join(", ") : "none (the model answered in text)"}`);
+    } catch (err) {
+      console.log(`  FAIL ${model}  ${err instanceof Error ? err.message.slice(0, 220) : String(err)}`);
+    }
+  }
+}
