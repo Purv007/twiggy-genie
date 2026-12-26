@@ -17,9 +17,9 @@ Three pieces:
 | 1 | Monorepo, Postgres schema + migrations, dataset seed, injection scanner | done |
 | 2 | Auth, Commerce API, cart and order flow, order simulator, guardrails in code | done |
 | 3 | MCP server (`/mcp`), conformance tests, production bundle, Dockerfile, deploy guide | built; deploy is the next action ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)) |
-| 4 | Genie agent, streaming chat, live cart | planned |
-| 5 | Eval harness and results | planned |
-| 6 | Web app polish, bonus features | planned |
+| 4 | Genie agent (streaming chat over the MCP tools), conversations, live order tracking, terminal chat | built; needs your Gemini key to try ([docs/AGENT.md](docs/AGENT.md)) |
+| 5 | Eval harness and results | next |
+| 6 | Web app (chat, live cart, tracker), bonus features | planned |
 
 ## Quick start
 
@@ -104,6 +104,31 @@ pnpm --filter @twiggy/api smoke https://<host>
 ```
 
 It connects with the real MCP client, runs the whole order flow, and verifies the guardrails (16 checks).
+
+## Genie (the agent)
+
+Genie is Twiggy's own assistant. It is an MCP **client of the same server** above (over an in-process transport), so it can only
+do what the eight published tools allow, and every guardrail applies to it. On top of that, the **order gate is enforced in
+code**: `place_order` only runs after the preview was shown *and* the user typed a plain yes, with arguments the code supplies.
+See [docs/AGENT.md](docs/AGENT.md).
+
+Try it in your terminal (real Gemini, your database; creates a fresh test user):
+
+```bash
+pnpm --filter @twiggy/api genie:models --ping      # which model ids your key can use, and a live check
+pnpm --filter @twiggy/api genie:chat --diet veg --allergens peanut --city Pune --budget 400
+```
+
+Over HTTP (bearer token as above):
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/genie/chat` `{message, conversation_id?}` | streamed answer as server-sent events |
+| `GET /api/genie/conversations`, `GET /api/genie/conversations/:id`, `DELETE ...` | list, replay (with tool-call summaries), delete |
+| `GET /api/orders/:id/events` (or `latest`) | live order tracking: `status` on each stage, `tick` every ~15 s, then `end` |
+
+Chat events: `conversation`, `text` (delta), `tool_call`, `tool_result` (`ok`, `blocked`, `summary`), `cart`, `preview`,
+`order`, `error`, `done` (with steps, tool calls, blocked attempts, latency, tokens).
 
 ## REST API (all under `/api`, bearer token unless noted)
 

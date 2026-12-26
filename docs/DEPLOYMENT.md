@@ -22,7 +22,9 @@ The same Dockerfile runs on any host that builds Dockerfiles.
 | `DATABASE_URL` | the Neon **pooled** connection string (host contains `-pooler`) |
 | `CORS_ORIGINS` | `http://localhost:5173` for now; add the Vercel URL later, comma separated |
 | `SIM_TIME_SCALE` | `6` |
-| `GEMINI_API_KEY` | leave empty until the Genie agent is built |
+| `GEMINI_API_KEY` | your Google AI Studio key (free tier, billing off). Without it Genie answers 503 and everything else still works |
+| `GEMINI_MODELS` | `gemini-3.5-flash-lite,gemini-3.1-flash-lite` (confirm with `pnpm --filter @twiggy/api genie:models --ping` first) |
+| `GEMINI_RPM` | `12` |
 
    `PORT` is set by Render; the server reads it automatically.
 6. Create the service and wait for the first deploy to finish (a few minutes).
@@ -38,6 +40,17 @@ pnpm --filter @twiggy/api smoke https://<your-service>.onrender.com
 ```
 
 All 16 checks should pass. Then connect MCP Inspector (see README) as a real client.
+
+To check Genie on the deployed server, get a token (`POST /api/eval/token`) and stream a chat:
+
+```bash
+curl -N -X POST https://<your-service>.onrender.com/api/genie/chat \
+  -H "Authorization: Bearer <token>" -H "content-type: application/json" \
+  -d '{"message":"show me something vegetarian under 250"}'
+```
+
+You should see `event: conversation`, `event: text`, `event: tool_call` ... `event: done`. An `event: error` with `GENIE_BUSY` means no model
+answered: check `GEMINI_API_KEY` and `GEMINI_MODELS` in the Render environment and the Render logs (every failed model is logged with the reason).
 
 ## 3. Keep it from sleeping
 

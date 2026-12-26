@@ -8,7 +8,7 @@ Status legend: **[done]** implemented and tested, **[planned]** designed, not bu
 Web (Vite + React, Vercel) --SSE/HTTPS--> API service (Node + TypeScript, Render)
                                            |- REST: auth, restaurants, cart, orders, eval token   [done]
                                            |- /mcp (Streamable HTTP, bearer token per user)       [done]
-                                           |- Genie agent loop -> MCP client -> /mcp              [planned]
+                                           |- Genie agent loop -> MCP client -> same MCP server   [done]
                                            |- Order simulator (timestamp-driven)                  [done]
                                            '- Guardrail engine shared by REST and MCP             [done]
                                                        |
@@ -103,6 +103,13 @@ only Node and the SQL files: no `node_modules`, no pnpm. The Dockerfile is two s
 runs as a non-root user). Idle memory is about 160 MB against the 512 MB of a free instance. `/health` is a liveness
 check that never touches the database; `/ready` checks it. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
+## 3e. Genie [done on the server; the web UI is a later step]
+
+Genie is an MCP *client* of the same server, over an in-process transport, plus a **code-enforced order gate** that releases
+`place_order` only after the user's own plain yes (two yeses above Rs 2,000). Streaming chat, conversation history, past-order
+memory, model fallback across the free-tier quotas and live order tracking are all server-side. The full design, including
+the ask-versus-act rubric, is in [AGENT.md](AGENT.md).
+
 ## 4. Dataset findings [done]
 
 - 120 restaurants (20 per city), 3,000 dishes (25 per restaurant), 9 closed restaurants.
@@ -155,3 +162,12 @@ check that never touches the database; `/ready` checks it. See [DEPLOYMENT.md](D
 19. **Two keep-warm pingers** (GitHub Actions and an external cron), because scheduled workflows can be delayed.
 20. **Test passwords are named constants** in test files (`TEST_PASSWORD`), used only against the disposable test
     database. No real credential is ever in the repo.
+21. **Genie uses the MCP server, not a private shortcut.** Same tools, same guardrails, same audit log (source `genie`).
+22. **Two locks on ordering:** the server's single-use confirmation id and the agent's consent gate. The loop overwrites the
+    model's `place_order` arguments with the gate's, so the model cannot self-approve.
+23. **Plain-yes detection is deliberately strict and deterministic** (no model involved), because a false positive spends money.
+24. **Model turns are stored verbatim**, including thought signatures, which Gemini 3 requires on replay.
+25. **The Gemini adapter is the only vendor-specific file**; tests use a scripted model, and the loop is tested against a model
+    that misbehaves, not just one that behaves.
+26. **Free-tier aware:** per-model request windows, ordered fallback, cooldowns, a per-user chat limit, and no fallback after
+    text has streamed.
