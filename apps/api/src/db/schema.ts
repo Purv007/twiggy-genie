@@ -338,3 +338,59 @@ export const guardrailEvents = pgTable(
     index("guardrail_events_user_idx").on(t.userId, t.createdAt),
   ],
 );
+
+// ---------------------------------------------------------------- Genie conversations
+/**
+ * Where a conversation stands on the "show the preview, wait for yes" rule. It lives in the database, not in
+ * the prompt, so the agent loop (code) decides whether place_order may run. See src/genie/gate.ts.
+ */
+export interface GateState {
+  preview: { confirmationId: string; total: number; needsExtra: boolean } | null;
+  /** the user said an explicit yes to the preview that is pending */
+  yes: boolean;
+  /** the user said a second, separate yes to the higher amount (only when needsExtra) */
+  extraYes: boolean;
+}
+
+export const conversations = pgTable(
+  "conversations",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text(),
+    gate: jsonb()
+      .$type<GateState>()
+      .notNull()
+      .default(sql`'{"preview":null,"yes":false,"extraYes":false}'::jsonb`),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("conversations_user_updated_idx").on(t.userId, t.updatedAt)],
+);
+
+/**
+ * One row per Gemini `Content`. `parts` is stored exactly as the model returned it (including thought
+ * signatures, which Gemini 3 requires to be sent back unchanged with function calls).
+ * Tool results are sent to the model as role "user" with functionResponse parts, so kind tells them apart.
+ */
+export const messages = pgTable(
+  "messages",
+  {
+    id: bigserial({ mode: "number" }).primaryKey(),
+    conversationId: uuid()
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    role: text().notNull(),
+    kind: text().notNull(),
+    parts: jsonb().$type<unknown[]>().notNull(),
+    usage: jsonb().$type<Record<string, unknown>>(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("messages_conversation_idx").on(t.conversationId, t.id),
+    check("messages_role_valid", sql`${t.role} in ('user','model')`),
+    check("messages_kind_valid", sql`${t.kind} in ('user_text','model','tool_results')`),
+  ],
+);

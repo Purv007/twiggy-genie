@@ -22,6 +22,13 @@
       "when": 1797931914912,
       "tag": "0002_add_out_of_area_guardrail",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798179085002,
+      "tag": "0003_genie_conversations",
+      "breakpoints": true
     }
   ]
 }

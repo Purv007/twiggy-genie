@@ -80,3 +80,12 @@ export const DELIVERY = {
 
 export const SESSION_TTL_DAYS = 7;
 export const EVAL_TOKEN_TTL_DAYS = 7;
+
+/** Genie (the agent): hard limits enforced in code. */
+export const GENIE = {
+  /** model calls per user message; stops runaway tool loops */
+  MAX_STEPS: 6,
+  MAX_MESSAGE_CHARS: 1000,
+  /** stored messages replayed to the model */
+  HISTORY_MESSAGES: 40,
+} as const;
