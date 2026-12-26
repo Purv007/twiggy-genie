@@ -13,9 +13,12 @@
     "start": "tsx --env-file-if-exists=../../.env src/server.ts",
     "build": "tsup",
     "start:prod": "node dist/server.js",
-    "smoke": "tsx scripts/smoke.ts"
+    "smoke": "tsx scripts/smoke.ts",
+    "genie:chat": "tsx --env-file-if-exists=../../.env scripts/genie-cli.ts",
+    "genie:models": "tsx --env-file-if-exists=../../.env scripts/list-models.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@twiggy/shared": "workspace:^",
     "cors": "^2.8.6",
