@@ -345,11 +345,18 @@ export const guardrailEvents = pgTable(
  * the prompt, so the agent loop (code) decides whether place_order may run. See src/genie/gate.ts.
  */
 export interface GateState {
-  preview: { confirmationId: string; total: number; needsExtra: boolean } | null;
-  /** the user said an explicit yes to the preview that is pending */
+  /** the preview the user was shown. `turn` = the user message number during which it was last presented to them */
+  preview: { confirmationId: string; total: number; needsExtra: boolean; turn: number } | null;
+  /** the user said a plain yes right after the preview was presented */
   yes: boolean;
+  /** the user message number of that first yes */
+  yesTurn: number | null;
+  /** after the first yes, the assistant asked a separate question that restates the higher amount */
+  extraAsked: boolean;
   /** the user said a second, separate yes to the higher amount (only when needsExtra) */
   extraYes: boolean;
+  /** how many user messages this conversation has had */
+  turn: number;
 }
 
 export const conversations = pgTable(
