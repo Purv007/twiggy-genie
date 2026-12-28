@@ -79,7 +79,7 @@ function show(e: GenieEvent) {
       break;
     case "done":
       if (!atLineStart) process.stdout.write("\n");
-      console.log(`${c.dim}  (${e.metrics.steps} model call(s), ${e.metrics.tool_calls} tool call(s), ${e.metrics.blocked_attempts} blocked, ${e.metrics.latency_ms} ms, ${e.metrics.prompt_tokens}+${e.metrics.output_tokens} tokens, ${e.metrics.models.join("/")})${c.off}\n`);
+      console.log(`${c.dim}  (${e.metrics.steps} model call(s), ${e.metrics.tool_calls} tool call(s), ${e.metrics.blocked_attempts} blocked, ${e.metrics.latency_ms} ms, ${e.metrics.prompt_tokens} in + ${e.metrics.output_tokens} out${e.metrics.thought_tokens ? ` + ${e.metrics.thought_tokens} thinking` : ""} tokens, ${[...new Set(e.metrics.models)].join("/")})${c.off}\n`);
       atLineStart = true;
       break;
   }

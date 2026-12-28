@@ -6,7 +6,8 @@ import { loadUserCtx } from "../services/context.js";
 import { recordGuardrail } from "../services/guardrails.js";
 import { viewCart } from "../services/cart.js";
 import type { SimConfig } from "../services/simulator.js";
-import { canPlaceOrder, onCartChanged, onPreview, onUserMessage } from "./gate.js";
+import { canPlaceOrder, normalizeGate, onAssistantReply, onCartChanged, onPreview, onUserMessage, redundantPreviewAdvice } from "./gate.js";
+import { compactForModel } from "./model-view.js";
 import { toToolDeclarations } from "./gemini.js";
 import { LlmUnavailableError, type Content, type LlmClient, type Part, type Usage } from "./llm.js";
 import { openGenieMcp } from "./mcp-client.js";
@@ -101,7 +102,8 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
 
   let userRowId = -1;
   let modelRowsWritten = 0;
-  let gate: GateState = onUserMessage(convo.gate, text);
+  let gate: GateState = onUserMessage(normalizeGate(convo.gate), text);
+  let lastModelText = "";
   const mcp = await openGenieMcp(db, input.userId, sim).catch((err) => {
     busy.delete(convo.id);
     throw err;
@@ -148,6 +150,7 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
         parts = [{ text: fallback }];
       }
 
+      lastModelText = parts.map((p) => p.text ?? "").join("");
       await appendMessage(db, convo.id, { role: "model", kind: "model", parts, usage: final?.usage });
       modelRowsWritten++;
       contents.push({ role: "model", parts });
@@ -173,7 +176,13 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
         let blocked = false;
 
         const decision = call.name === "place_order" ? canPlaceOrder(gate) : null;
-        if (decision && !decision.allowed) {
+        const advice = call.name === "preview_order" ? redundantPreviewAdvice(gate) : null;
+        if (advice) {
+          // The user already agreed to this exact preview. Previewing again would throw that consent away and force a
+          // needless extra yes, so the loop answers instead of running it. Not a safety block: nothing is counted.
+          ok = false;
+          payload = { error: { code: "PREVIEW_ALREADY_APPROVED", message: advice, hint: advice } };
+        } else if (decision && !decision.allowed) {
           // THE GATE: no preview shown / no yes from the user / no second yes for a high total. Refused by code.
           blocked = true;
           ok = false;
@@ -202,18 +211,18 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
         if (ok) {
           switch (call.name) {
             case "add_to_cart":
-              gate = onCartChanged();
+              gate = onCartChanged(gate);
               send({ type: "cart", cart: payload });
               break;
             case "view_cart":
               send({ type: "cart", cart: payload });
               break;
             case "preview_order":
-              gate = onPreview({ confirmationId: payload.confirmation_id, total: payload.total, needsExtra: Boolean(payload.requires_extra_acknowledgement) });
+              gate = onPreview(gate, { confirmationId: payload.confirmation_id, total: payload.total, needsExtra: Boolean(payload.requires_extra_acknowledgement) });
               send({ type: "preview", preview: payload });
               break;
             case "place_order":
-              gate = onCartChanged();
+              gate = onCartChanged(gate);
               send({ type: "order", order: payload });
               send({ type: "cart", cart: await viewCart(db, input.userId) });
               break;
@@ -223,7 +232,7 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
               break;
           }
         } else if (call.name === "place_order" && !blocked) {
-          gate = onCartChanged(); // the server rejected the confirmation: it is dead, a fresh preview is needed
+          gate = onCartChanged(gate); // the server rejected the confirmation: it is dead, a fresh preview is needed
         }
 
         send({ type: "tool_result", id: callId, name: call.name, ok, blocked, summary: summarize(call.name, ok, payload), result: payload });
@@ -231,7 +240,7 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
           functionResponse: {
             ...(call.id ? { id: call.id } : {}),
             name: call.name,
-            response: (ok ? { result: capSize(payload) } : { error: (payload as any).error }) as Record<string, unknown>,
+            response: (ok ? { result: capSize(compactForModel(call.name, payload)) } : { error: (payload as any).error }) as Record<string, unknown>,
           },
         });
       }
@@ -248,6 +257,7 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
       await appendMessage(db, convo.id, { role: "model", kind: "model", parts: [{ text: msg }] });
     }
 
+    if (finished) gate = onAssistantReply(gate, lastModelText);
     await saveGate(db, convo.id, gate);
     metrics.latency_ms = Date.now() - started;
     send({ type: "done", metrics });

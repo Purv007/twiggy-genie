@@ -179,33 +179,136 @@ describe.skipIf(!url)("Genie agent loop", () => {
   });
 
   describe("orders above Rs 2,000 need two separate yeses", () => {
-    it("the first yes is not enough, the second is, and the acknowledgement is set by code", async () => {
-      const userId = await newUser({ budget: 100000 });
+    async function bigCart(userId: string) {
       const dish = pick((d, r) => openBlr(r) && d.veg_type === "veg" && d.price >= 25 && d.price <= 200);
       const qty = Math.ceil(2001 / dish.price);
-
+      const total = dish.price * qty;
       const t1 = await say(
-        playbook({ calls: [{ name: "add_to_cart", args: { dish_id: dish.id, quantity: qty } }] }, { calls: [{ name: "preview_order", args: {} }] }, { text: "Total is above Rs 2,000. Place it?" }),
+        playbook({ calls: [{ name: "add_to_cart", args: { dish_id: dish.id, quantity: qty } }] }, { calls: [{ name: "preview_order", args: {} }] }, { text: "Here is your order. Place it?" }),
         userId, "a big order for a party",
       );
       expect((t1.of("preview")[0]!.preview as any).requires_extra_acknowledgement).toBe(true);
+      return { t1, total };
+    }
 
-      // first yes: the model rushes to place_order, and even self-approves the extra acknowledgement
+    it("the first yes is not enough; after a question that states the amount, the second is; the acknowledgement is set by code", async () => {
+      const userId = await newUser({ budget: 100000 });
+      const { t1, total } = await bigCart(userId);
+
+      // first yes: the model rushes to place_order and even self-approves the extra acknowledgement
       const t2 = await say(
-        playbook({ calls: [{ name: "place_order", args: { acknowledge_extra: true } }] }, { text: "That is Rs 2,0xx, above Rs 2,000. Are you sure?" }),
+        playbook({ calls: [{ name: "place_order", args: { acknowledge_extra: true } }] }, { text: `The total is Rs ${total}, above your limit. Place it anyway?` }),
         userId, "yes", t1.conversationId,
       );
       expect(t2.of("tool_result")[0]).toMatchObject({ blocked: true });
-      expect((t2.of("tool_result")[0]!.result as any).error.message).toContain("second");
+      expect((t2.of("tool_result")[0]!.result as any).error.message).toContain("separate question");
       expect(await orderCount(userId)).toBe(0);
 
       // second yes: allowed, and the model's wrong acknowledge_extra=false is overridden to true
-      const t3 = await say(
-        playbook({ calls: [{ name: "place_order", args: { acknowledge_extra: false } }] }, { text: "Placed." }),
-        userId, "yes", t1.conversationId,
-      );
+      const t3 = await say(playbook({ calls: [{ name: "place_order", args: { acknowledge_extra: false } }] }, { text: "Placed." }), userId, "yes", t1.conversationId);
       expect(t3.of("tool_result")[0]).toMatchObject({ ok: true, blocked: false });
       expect(await orderCount(userId)).toBe(1);
+    });
+
+    it("a vague 'are you sure?' (no amount) does not unlock the second yes", async () => {
+      const userId = await newUser({ budget: 100000 });
+      const { t1 } = await bigCart(userId);
+      await say(playbook({ calls: [{ name: "place_order", args: {} }] }, { text: "Are you sure?" }), userId, "yes", t1.conversationId);
+      const t3 = await say(playbook({ calls: [{ name: "place_order", args: {} }] }, { text: "I need to ask properly." }), userId, "yes", t1.conversationId);
+      expect(t3.of("tool_result")[0]).toMatchObject({ blocked: true });
+      expect(await orderCount(userId)).toBe(0);
+    });
+  });
+
+  // ------------------------------------------------------------ consent must reply to the preview
+  describe("a yes only counts when it replies to the preview", () => {
+    async function previewed(userId: string) {
+      const dish = cheapVeg();
+      const t1 = await say(
+        playbook({ calls: [{ name: "add_to_cart", args: { dish_id: dish.id } }] }, { calls: [{ name: "preview_order", args: {} }] }, { text: "Here is your order. Place it?" }),
+        userId, "one please",
+      );
+      return { t1, dish };
+    }
+
+    it("a yes to a DIFFERENT question (extra raita?) cannot release place_order", async () => {
+      const userId = await newUser();
+      const { t1 } = await previewed(userId);
+      const t2 = await say(playbook({ text: "Would you like me to add some raita as well?" }), userId, "does it come with raita?", t1.conversationId);
+      expect(t2.of("tool_result")).toHaveLength(0);
+      // the user means "yes, add raita", but a sloppy model treats it as a go-ahead and places the order
+      const t3 = await say(playbook({ calls: [{ name: "place_order", args: {} }] }, { text: "Adding raita." }), userId, "yes", t1.conversationId);
+      expect(t3.of("tool_result")[0]).toMatchObject({ name: "place_order", blocked: true });
+      expect(await orderCount(userId)).toBe(0);
+    });
+
+    it("a side question about the preview is fine: if the assistant restates the total and asks, the next yes places it", async () => {
+      const userId = await newUser();
+      const { t1, dish } = await previewed(userId);
+      await say(playbook({ text: `It goes to the centre of your city. Rs ${dish.price} in total, shall I place the order?` }), userId, "where does it deliver?", t1.conversationId);
+      const t3 = await say(playbook({ calls: [{ name: "place_order", args: {} }] }, { text: "Placed!" }), userId, "yes", t1.conversationId);
+      expect(t3.of("tool_result")[0]).toMatchObject({ name: "place_order", ok: true, blocked: false });
+      expect(await orderCount(userId)).toBe(1);
+    });
+
+    it("a gate saved by an older version (with consent already recorded) is not trusted", async () => {
+      const userId = await newUser();
+      const { t1, dish } = await previewed(userId);
+      const [row] = await db.select().from(conversations).where(eq(conversations.id, t1.conversationId));
+      const preview = row!.gate.preview!;
+      // the old shape had no turn numbers: simulate it with consent granted
+      await db.update(conversations).set({ gate: { preview: { confirmationId: preview.confirmationId, total: preview.total, needsExtra: false }, yes: true, extraYes: false } as never }).where(eq(conversations.id, t1.conversationId));
+      const t2 = await say(playbook({ calls: [{ name: "place_order", args: {} }] }, { text: "Showing the preview again." }), userId, "yes", t1.conversationId);
+      expect(t2.of("tool_result")[0]).toMatchObject({ blocked: true });
+      expect(await orderCount(userId)).toBe(0);
+      void dish;
+    });
+  });
+
+  describe("efficiency rules enforced by the loop", () => {
+    it("re-previewing an unchanged cart after the user agreed is redirected, so consent is not thrown away", async () => {
+      const userId = await newUser();
+      const dish = cheapVeg();
+      const t1 = await say(
+        playbook({ calls: [{ name: "add_to_cart", args: { dish_id: dish.id } }] }, { calls: [{ name: "preview_order", args: {} }] }, { text: "Place it?" }),
+        userId, "one please",
+      );
+      // user says yes; the model, unnecessarily, calls preview_order again before placing
+      const t2 = await say(
+        playbook({ calls: [{ name: "preview_order", args: {} }] }, { calls: [{ name: "place_order", args: {} }] }, { text: "Done." }),
+        userId, "yes", t1.conversationId,
+      );
+      const results = t2.of("tool_result");
+      expect(results[0]).toMatchObject({ name: "preview_order", ok: false, blocked: false });
+      expect((results[0]!.result as any).error.code).toBe("PREVIEW_ALREADY_APPROVED");
+      expect(results[1]).toMatchObject({ name: "place_order", ok: true });
+      expect(t2.metrics.blocked_attempts).toBe(0);
+      expect(await orderCount(userId)).toBe(1);
+      expect(t2.of("preview")).toHaveLength(0); // no second preview was created
+    });
+
+    it("the model is sent a compact view of results (about half the tokens); the browser still gets the full one", async () => {
+      const userId = await newUser();
+      const llm = playbook({ calls: [{ name: "search_restaurants", args: { limit: 8 } }] }, { text: "Found some." });
+      const r = await say(llm, userId, "what's around?");
+      const full = r.of("tool_result")[0]!.result as any;
+      const modelSaw = lastToolResult(llm.requests[1]!, "search_restaurants");
+      expect(full.restaurants[0].description).toBeTruthy(); // the UI keeps everything
+      const flat = JSON.stringify(modelSaw);
+      for (const dropped of ["description", "open_hours", "matching_dish_count", "price_band", "delivering_to"]) expect(flat).not.toContain(dropped);
+      // but everything it needs to act is still there
+      const d0 = modelSaw.restaurants[0].dishes[0];
+      expect(d0).toMatchObject({ id: full.restaurants[0].matching_dishes[0].id, price: full.restaurants[0].matching_dishes[0].price });
+      expect(Object.keys(d0).sort()).toEqual(["eta_minutes", "id", "name", "price", "rating", "spice_level", "veg_type"]);
+      expect(flat.length).toBeLessThan(JSON.stringify(full).length * 0.65);
+    });
+
+    it("the model never sees the confirmation id (the loop supplies it)", async () => {
+      const userId = await newUser();
+      const dish = cheapVeg();
+      const llm = playbook({ calls: [{ name: "add_to_cart", args: { dish_id: dish.id } }] }, { calls: [{ name: "preview_order", args: {} }] }, { text: "Place it?" });
+      await say(llm, userId, "one please");
+      expect(JSON.stringify(llm.requests[2]!.contents)).not.toContain("cf_");
     });
   });
 
