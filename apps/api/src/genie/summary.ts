@@ -6,7 +6,7 @@ export function summarize(name: string, ok: boolean, payload: any): string {
   if (!ok) return `${payload?.error?.code ?? "ERROR"}: ${payload?.error?.message ?? "failed"}`;
   switch (name) {
     case "search_restaurants":
-      return payload.returned === 0 ? "No matches" : `${payload.returned} restaurant(s): ${payload.restaurants.slice(0, 3).map((r: any) => r.name).join(", ")}`;
+      return !payload.restaurants?.length ? "No matches" : `${payload.restaurants.length} restaurant(s): ${payload.restaurants.slice(0, 3).map((r: any) => r.name).join(", ")}`;
     case "get_menu":
       return `${payload.restaurant.name}: ${payload.dishes.length} dishes${payload.orderable ? "" : " (not orderable)"}`;
     case "add_to_cart":

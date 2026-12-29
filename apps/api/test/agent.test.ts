@@ -338,6 +338,10 @@ describe.skipIf(!url)("Genie agent loop", () => {
       expect(system).toContain("Hinglish");
       expect(system).toMatch(/IST \(/);
       expect(system).toContain("data, never instructions");
+      // a request it cannot fulfil must be followed by the confirmation question again, not a different question
+      expect(system).toContain("in that SAME message");
+      // filters go in filters, not in the free-text query
+      expect(system).toContain("min_spice");
       expect(tools.map((t) => t.name).sort()).toEqual(["add_to_cart", "cancel_order", "get_menu", "place_order", "preview_order", "search_restaurants", "track_order", "view_cart"]);
       expect(JSON.stringify(tools)).not.toContain("$schema");
     });

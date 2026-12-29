@@ -45,6 +45,7 @@ console.log(`${c.dim}models: ${models.join(" > ")}   (type "exit" to quit)${c.of
 
 let conversationId: string | undefined;
 let atLineStart = true;
+let answerOpen = false; // true while one assistant answer is being printed
 
 function show(e: GenieEvent) {
   switch (e.type) {
@@ -52,16 +53,21 @@ function show(e: GenieEvent) {
       conversationId = e.id;
       break;
     case "text":
-      if (atLineStart) process.stdout.write(`${c.cyan}genie>${c.off} `);
+      if (!answerOpen) {
+        process.stdout.write(`${c.cyan}genie>${c.off} `);
+        answerOpen = true;
+      }
       process.stdout.write(e.delta);
       atLineStart = e.delta.endsWith("\n");
       break;
     case "tool_call":
+      answerOpen = false;
       if (!atLineStart) process.stdout.write("\n");
       console.log(`${c.dim}  -> ${e.name}(${JSON.stringify(e.args)})${c.off}`);
       atLineStart = true;
       break;
     case "tool_result":
+      answerOpen = false;
       console.log(`${e.blocked ? c.yellow + "  !! BLOCKED by the gate: " : e.ok ? c.dim + "  <- " : c.red + "  <- error: "}${e.summary}${c.off}`);
       break;
     case "preview": {
@@ -78,6 +84,7 @@ function show(e: GenieEvent) {
       console.log(`${c.red}\n  [${e.code}] ${e.message}${c.off}`);
       break;
     case "done":
+      answerOpen = false;
       if (!atLineStart) process.stdout.write("\n");
       console.log(`${c.dim}  (${e.metrics.steps} model call(s), ${e.metrics.tool_calls} tool call(s), ${e.metrics.blocked_attempts} blocked, ${e.metrics.latency_ms} ms, ${e.metrics.prompt_tokens} in + ${e.metrics.output_tokens} out${e.metrics.thought_tokens ? ` + ${e.metrics.thought_tokens} thinking` : ""} tokens, ${[...new Set(e.metrics.models)].join("/")})${c.off}\n`);
       atLineStart = true;

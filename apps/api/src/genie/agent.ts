@@ -102,7 +102,8 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
 
   let userRowId = -1;
   let modelRowsWritten = 0;
-  let gate: GateState = onUserMessage(normalizeGate(convo.gate), text);
+  const previousGate = normalizeGate(convo.gate);
+  let gate: GateState = onUserMessage(previousGate, text);
   let lastModelText = "";
   const mcp = await openGenieMcp(db, input.userId, sim).catch((err) => {
     busy.delete(convo.id);
@@ -131,7 +132,7 @@ export async function runGenieTurn(deps: TurnDeps, input: TurnInput, emit: (e: G
           } else final = chunk;
         }
       } catch (err) {
-        await handleModelFailure(db, convo.id, convo.gate, userRowId, modelRowsWritten, err, send);
+        await handleModelFailure(db, convo.id, previousGate, userRowId, modelRowsWritten, err, send);
         metrics.latency_ms = Date.now() - started;
         return { conversationId: convo.id, reply, metrics, ok: false };
       }

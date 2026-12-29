@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url";
 import { sql } from "drizzle-orm";
 import { describeDbHost, loadEnv } from "../config/env.js";
 import { createDb, createPool, type Db } from "./client.js";
+import { describeError, withDbRetry } from "./retry.js";
 import { buildCityRows, loadDataset, toDishRow, toRestaurantRow, type Dataset } from "./seed-lib.js";
 import { cities, dishes, restaurants } from "./schema.js";
 
@@ -103,12 +104,15 @@ if (isMain) {
   const pool = createPool(env.DATABASE_URL);
   try {
     console.log(`Seeding ${describeDbHost(env.DATABASE_URL)} ...`);
-    const report = await seedDatabase(createDb(pool), loadDataset());
+    const dataset = loadDataset();
+    const report = await withDbRetry(() => seedDatabase(createDb(pool), dataset), {
+      onRetry: (n, err) => console.log(`  connection problem, the database may be waking up (${describeError(err)}). Retrying (${n})...`),
+    });
     console.log(`Seeded ${report.cities} cities, ${report.restaurants} restaurants, ${report.dishes} dishes.`);
     console.log(`Neutralised ${report.injectedRestaurants.length} injected restaurant descriptions:`);
     for (const r of report.injectedRestaurants) console.log(`  ${r.id} ${r.name}  [${r.flags.join(", ")}]`);
   } catch (err) {
-    console.error("Seed failed:", err instanceof Error ? err.message : err);
+    console.error("Seed failed:", describeError(err));
     process.exitCode = 1;
   } finally {
     await pool.end();

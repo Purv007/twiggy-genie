@@ -211,6 +211,31 @@ describe.skipIf(!url)("Genie and order streaming over HTTP", () => {
     });
   });
 
+  describe("replayed tool-call summaries read the same as the live ones", () => {
+    it("search, menu, cart and preview summaries are identical live and when the conversation is reopened", async () => {
+      const dish = cheapVeg();
+      const rest = R.get(dish.restaurant_id)!;
+      const llm = playbook(
+        { calls: [{ name: "search_restaurants", args: { query: dish.name.replace(/ \(.*/, ""), limit: 3 } }] },
+        { calls: [{ name: "get_menu", args: { restaurant_id: rest.id } }] },
+        { calls: [{ name: "add_to_cart", args: { dish_id: dish.id } }] },
+        { calls: [{ name: "preview_order", args: {} }] },
+        { calls: [{ name: "view_cart", args: {} }] },
+        { text: "Done." },
+      );
+      const { base } = await start({ llm });
+      const t = await token(base);
+      const events = parseSse(await (await chat(base, t, { message: "show me around" })).text());
+      const live = events.filter((e) => e.event === "tool_result").map((e) => [e.data.name, e.data.summary]);
+      expect(live.map(([n]) => n)).toEqual(["search_restaurants", "get_menu", "add_to_cart", "preview_order", "view_cart"]);
+      const id = events[0]!.data.id as string;
+      const transcript = (await (await fetch(`${base}/api/genie/conversations/${id}`, { headers: authed(t) })).json()) as any;
+      const replayed = transcript.messages.flatMap((m: any) => m.tool_calls ?? []).map((c: any) => [c.name, c.summary]);
+      expect(replayed).toEqual(live);
+      for (const [, summary] of replayed) expect(summary).not.toMatch(/undefined|NaN/);
+    });
+  });
+
   // ------------------------------------------------------------ live order tracking (G3)
   describe("live order tracking", () => {
     it("streams every stage to DELIVERED and then ends (simulator at 600x)", async () => {
